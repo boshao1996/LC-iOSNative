@@ -409,8 +409,6 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
 @property (nonatomic, strong) UILongPressGestureRecognizer *editLongPress;
 @property (nonatomic, assign) BOOL longPressFired;
 @property (nonatomic, assign) BOOL didSetup;
-- (void)startJiggle;
-- (void)stopJiggle;
 @end
 
 @implementation LCNPAppIconView
@@ -1291,14 +1289,6 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
     if (recognizer.state == UIGestureRecognizerStateBegan) {
         self.longPressFired = YES;
         [self setPressedVisual:NO];
-        // 长按已成立就放宽移动上限：非编辑时 12pt 是防翻页误触的，
-        // 成立后再拖动要能一路拖远（收菜单进编辑拖动），不能被
-        // 移动上限把手势打失败。松手/取消后恢复（见下）。
-        recognizer.allowableMovement = 1000.0;
-    } else if (recognizer.state == UIGestureRecognizerStateEnded ||
-               recognizer.state == UIGestureRecognizerStateCancelled ||
-               recognizer.state == UIGestureRecognizerStateFailed) {
-        recognizer.allowableMovement = self.editing ? 1000.0 : 12.0;
     }
     // 全程转发：Began 弹菜单，Changed 拖远了进编辑拖动，Ended 收尾。
     if (self.onLongPressGesture != nil) {
@@ -1458,8 +1448,6 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
 /// 解锁一个后其余隐藏应用重新藏回，不再用全局开关一藏全藏、一露全露。
 @property (nonatomic, strong) NSMutableSet<NSString *> *revealedHiddenNames;
 @property (nonatomic, weak) LCNPAppIconView *folderCandidateView;
-/// 拖到目标上出现的原生选中框（武装后加强），独立层不打断抖动。
-@property (nonatomic, strong) UIView *folderCandidateHighlightView;
 @property (nonatomic, assign) CGPoint folderCandidateCenter;
 /// 候选判定半径（x/y 分开，按格步距算；原始槽位与让位后
 /// 可见位置双锚点，见 folderCandidateAtPoint）。
@@ -2171,17 +2159,7 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
     ((LCNPDesktopScrollView *)self.scrollView).shouldBlockPanAtContentPoint =
         ^BOOL(CGPoint point) {
         __strong typeof(weakSelfForScroll) strongSelf = weakSelfForScroll;
-        if (strongSelf == nil) {
-            return NO;
-        }
-        // 长按菜单开着时分页 pan 绝不能启动：pan 一识别就会取消
-        // 图标的长按手势（canCancelContentTouches），长按后拖动
-        // 还没到拖动阈值就被打断，表现为长按软件拖不动、只翻页。
-        // 菜单收起后此判断自动放行，翻页恢复。
-        if (strongSelf.longPressMenuOverlayView != nil) {
-            return YES;
-        }
-        if (!strongSelf.editingDesktop ||
+        if (strongSelf == nil || !strongSelf.editingDesktop ||
             strongSelf.dragCloneView != nil) {
             return NO;
         }
@@ -4091,8 +4069,6 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
     self.folderTitleField = nil;
     [self updateDesktopScrollEnabled];
     if (animated && !UIAccessibilityIsReduceMotionEnabled()) {
-        // 丝滑收菜单时不挡拖动触摸，克隆在其上跟手。
-        overlay.userInteractionEnabled = NO;
         // 照原生收回：标题与面板一起缩向文件夹图标原位，
         // 背景模糊单独淡出，不整屏缩放。
         [UIView animateWithDuration:0.26 delay:0
@@ -5683,10 +5659,9 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
                 [self updateDragAtPoint:point];
             } else if (self.longPressMenuOverlayView != nil &&
                        hypot(point.x - self.longPressMenuStartPoint.x,
-                             point.y - self.longPressMenuStartPoint.y) > 14.0) {
-                // 长按后拖动：丝滑收菜单，同时进全部抖动编辑并
-                // 直接拖这个图标（同点编辑主屏幕，其余减号+抖动）。
-                [self dismissLongPressMenuAnimated:YES];
+                             point.y - self.longPressMenuStartPoint.y) > 24.0) {
+                // 长按后拖动：收菜单、进全部抖动编辑并直接拖这个图标。
+                [self dismissLongPressMenuAnimated:NO];
                 [self enterEditMode];
                 [self beginDragForIconView:iconView atPoint:point];
             }
@@ -6995,81 +6970,14 @@ didFinishPicking:(NSArray<PHPickerResult *> *)results {
     return ![oldNames isEqualToArray:newNames];
 }
 
-- (void)restoreDragSourceEditingAppearance:(LCNPAppIconView *)iconView {
-    if (iconView == nil) return;
-    iconView.minusButton.hidden = !self.editingDesktop ||
-        iconView.app.isPluginPseudoApp || iconView.installState != nil;
-    if (self.editingDesktop) {
-        [iconView stopJiggle];
-        [iconView startJiggle];
-    }
-}
-
-- (void)updateFolderCandidateHighlightAnimated:(BOOL)animated {
-    LCNPAppIconView *candidate = self.folderCandidateView;
-    if (candidate == nil) return;
-    UIView *highlight = self.folderCandidateHighlightView;
-    if (highlight == nil) {
-        highlight = [[UIView alloc] initWithFrame:CGRectZero];
-        highlight.userInteractionEnabled = NO;
-        highlight.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.20];
-        highlight.layer.borderColor =
-            [UIColor colorWithWhite:1.0 alpha:0.85].CGColor;
-        highlight.layer.borderWidth = 2.0;
-        highlight.layer.shadowColor = [UIColor blackColor].CGColor;
-        highlight.layer.shadowOpacity = 0.22;
-        highlight.layer.shadowRadius = 8.0;
-        highlight.layer.shadowOffset = CGSizeMake(0.0, 3.0);
-        highlight.alpha = 0.0;
-        self.folderCandidateHighlightView = highlight;
-        [self.view addSubview:highlight];
-    }
-    CGRect iconFrame = [candidate iconImageFrameInBounds];
-    CGFloat side = MAX(CGRectGetWidth(iconFrame),
-                       CGRectGetHeight(iconFrame));
-    if (side <= 0.0) side = 60.0;
-    CGFloat boxSide = side + 14.0;
-    CGRect target = CGRectMake(self.folderCandidateCenter.x - boxSide / 2.0,
-                               self.folderCandidateCenter.y - boxSide / 2.0,
-                               boxSide, boxSide);
-    highlight.layer.cornerRadius = boxSide * 0.28;
-    [self.view bringSubviewToFront:highlight];
-    if (self.dragCloneView != nil) {
-        [self.view bringSubviewToFront:self.dragCloneView];
-    }
-    void (^changes)(void) = ^{
-        highlight.frame = target;
-        highlight.alpha = 1.0;
-        highlight.transform = self.folderArmed
-            ? CGAffineTransformMakeScale(1.08, 1.08)
-            : CGAffineTransformIdentity;
-        highlight.backgroundColor = [UIColor colorWithWhite:1.0
-            alpha:self.folderArmed ? 0.34 : 0.20];
-    };
-    if (animated && !UIAccessibilityIsReduceMotionEnabled()) {
-        [UIView animateWithDuration:0.22 delay:0
-             usingSpringWithDamping:0.78 initialSpringVelocity:0.30
-                            options:UIViewAnimationOptionBeginFromCurrentState |
-                                    UIViewAnimationOptionAllowUserInteraction
-                         animations:changes completion:nil];
-    } else {
-        changes();
-    }
-}
-
 - (void)beginDragForIconView:(LCNPAppIconView *)iconView atPoint:(CGPoint)point {
     if (self.dragCloneView != nil || iconView.app == nil ||
         iconView.installState != nil) {
         return;
     }
     self.scrollView.scrollEnabled = NO;
-    // 原生：被拖的当前软件没有减号、本身不抖；其余软件减号+抖动。
-    // 快照前摘掉，避免克隆把减号/抖动相位一起带走。
-    iconView.minusButton.hidden = YES;
-    [iconView stopJiggle];
     UIView *clone = [iconView snapshotViewAfterScreenUpdates:NO];
     if (clone == nil) {
-        [self restoreDragSourceEditingAppearance:iconView];
         [self updateDesktopScrollEnabled];
         return;
     }
@@ -7300,19 +7208,6 @@ didFinishPicking:(NSArray<PHPickerResult *> *)results {
 }
 
 - (void)clearFolderCandidate {
-    UIView *highlight = self.folderCandidateHighlightView;
-    self.folderCandidateHighlightView = nil;
-    if (highlight != nil) {
-        [UIView animateWithDuration:0.18 delay:0
-                            options:UIViewAnimationOptionBeginFromCurrentState |
-                                    UIViewAnimationOptionAllowUserInteraction
-                         animations:^{
-            highlight.alpha = 0.0;
-            highlight.transform = CGAffineTransformMakeScale(0.94, 0.94);
-        } completion:^(BOOL finished) {
-            [highlight removeFromSuperview];
-        }];
-    }
     LCNPAppIconView *candidate = self.folderCandidateView;
     if (candidate != nil) {
         [UIView animateWithDuration:0.20 delay:0
@@ -7367,9 +7262,9 @@ didFinishPicking:(NSArray<PHPickerResult *> *)results {
                             options:UIViewAnimationOptionBeginFromCurrentState |
                                     UIViewAnimationOptionAllowUserInteraction
                          animations:^{
-            c.alpha = 0.82;
+            c.alpha = 0.78;
+            c.transform = CGAffineTransformMakeScale(1.24, 1.24);
         } completion:nil];
-        [strongSelf updateFolderCandidateHighlightAnimated:YES];
         // 克隆叠在原始槽位时画面回原始布局，目标滑回克隆正
         // 下方；克隆叠的是让位后可见目标时保持当前布局，
         // 不把目标从克隆下方抽走（松手判定认当前锚点）。
@@ -7460,16 +7355,15 @@ didFinishPicking:(NSArray<PHPickerResult *> *)results {
                                 options:UIViewAnimationOptionBeginFromCurrentState |
                                         UIViewAnimationOptionAllowUserInteraction
                              animations:^{
-                candidate.alpha = 0.92;
+                candidate.alpha = 0.90;
+                candidate.transform =
+                    CGAffineTransformMakeScale(1.10, 1.10);
             } completion:nil];
-            // 移动到另一个软件上先出现选中框，停稳武装后才合成文件夹。
-            [self updateFolderCandidateHighlightAnimated:YES];
             [self scheduleFolderArmForCandidate:candidate];
         } else {
             // 同一候选：更新锚点；微抖计时连续累计，大幅移动
             // 说明还在换位途中，重置停留须重新停稳才武装。
             self.folderCandidateCenter = candidateCenter;
-            [self updateFolderCandidateHighlightAnimated:NO];
             if (!self.folderArmed &&
                 hypot(dragPoint.x - self.folderCandidateEntryPoint.x,
                       dragPoint.y - self.folderCandidateEntryPoint.y) > 30.0) {
@@ -7693,7 +7587,6 @@ didFinishPicking:(NSArray<PHPickerResult *> *)results {
         } completion:^(BOOL finished) {
             [clone removeFromSuperview];
             source.alpha = 1.0;
-            [weakSelf restoreDragSourceEditingAppearance:source];
             [weakSelf commitFolderDropWithTarget:target moving:moving];
         }];
         return;
@@ -7738,7 +7631,6 @@ didFinishPicking:(NSArray<PHPickerResult *> *)results {
     } completion:^(BOOL finished) {
         [clone removeFromSuperview];
         source.alpha = 1.0;
-        [weakSelf restoreDragSourceEditingAppearance:source];
         __strong typeof(weakSelf) strongSelf = weakSelf;
         if (strongSelf == nil) return;
         if (!cancelled) {
@@ -7762,7 +7654,6 @@ didFinishPicking:(NSArray<PHPickerResult *> *)results {
     [self updateDesktopScrollEnabled];
     [clone removeFromSuperview];
     source.alpha = 1.0;
-    [self restoreDragSourceEditingAppearance:source];
     [self clearFolderCandidate];
     if (clone != nil) {
         [self rebuildGridAndDock];
