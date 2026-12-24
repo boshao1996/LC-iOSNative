@@ -606,9 +606,9 @@ UIColor *LCNPAverageColorForImage(UIImage *image) {
 }
 
 LCNPOpenEffectParams LCNPOpenEffectParamsCurrent(void) {
-    // 贴近原生 App Switcher / 打开：稍长时长、稍软阻尼、初速适中，
-    // 图标路径仅用于「从图标打开」；切换器点卡走大卡展开不走图标淡出。
-    return (LCNPOpenEffectParams){0.42, 0.88, 0.28, 1.15, 0.0, 0.18, 1.02, 0.90};
+    // C 弹出四周扩大优化版：0.38 秒、阻尼 0.86、初速 0.32，
+    // 图标轻放大 1.22 倍淡出，桌面放大 1.03 退后。
+    return (LCNPOpenEffectParams){0.38, 0.86, 0.32, 1.22, 0.02, 0.20, 1.03, 0.88};
 }
 
 LCNPSwitcherEffectParams LCNPSwitcherEffectParamsCurrent(void) {

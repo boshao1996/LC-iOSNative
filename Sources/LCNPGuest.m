@@ -3174,62 +3174,41 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
                                  (int64_t)((opening ? 0.85 : 0.6) * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), finish);
-    // 打开分两条路径：
-    // 1) 切换器大卡展开（fromFrame 宽高接近卡面）→ 内容连续放大，无图标淡出
-    // 2) 桌面图标打开（fromFrame 较小）→ 图标淡出 + 快照揭示（原 C 效果）
+    // 打开：窗口从图标位置弹出四周扩大，内容被窗口揭示、
+    // 图标固定小尺寸淡出。关闭收回保持原参数不动。
     UIView *snapshotView = [clone viewWithTag:3001];
     UIView *iconView = [clone viewWithTag:3002];
     LCNPOpenEffectParams openParams = LCNPOpenEffectParamsCurrent();
-    // 卡面判定：宽度超过屏宽 40% 视为切换器点卡，走原生卡展开。
-    CGFloat screenW = CGRectGetWidth(toFrame);
-    BOOL fromSwitcherCard = opening &&
-        CGRectGetWidth(fromFrame) > screenW * 0.40;
-
     if (opening) {
-        if (fromSwitcherCard) {
-            // 原生切换器：卡片内容（快照）贴满，直接可见，无图标层。
-            if (iconView != nil) iconView.alpha = 0.0;
-            if (snapshotView != nil) {
-                snapshotView.frame = clone.bounds;
-                snapshotView.autoresizingMask =
-                    UIViewAutoresizingFlexibleWidth |
-                    UIViewAutoresizingFlexibleHeight;
-                snapshotView.alpha = 1.0;
-            } else {
-                [clone viewWithTag:3004].alpha = 0.35;
-                [clone viewWithTag:3003].alpha = 0.0;
-            }
-            // 去掉阴影，避免大卡展开时阴影拖影。
-            clone.layer.shadowOpacity = 0.0;
-            clone.layer.shadowPath = nil;
+        // 窗口从图标位置弹出、四周扩大到全屏：展开的是窗口，
+        // 不是图标。图标固定小尺寸居中、快速淡出，绝不拉伸。
+        CGFloat iconSide = MIN(CGRectGetWidth(fromFrame), 72.0);
+        iconView.frame = CGRectMake(
+            (CGRectGetWidth(clone.bounds) - iconSide) / 2.0,
+            (CGRectGetHeight(clone.bounds) - iconSide) / 2.0,
+            iconSide, iconSide);
+        iconView.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin |
+            UIViewAutoresizingFlexibleRightMargin |
+            UIViewAutoresizingFlexibleTopMargin |
+            UIViewAutoresizingFlexibleBottomMargin;
+        iconView.layer.cornerRadius = iconSide * 0.225;
+        iconView.layer.cornerCurve = kCACornerCurveContinuous;
+        iconView.clipsToBounds = YES;
+        iconView.alpha = 1.0;
+        if (snapshotView != nil) {
+            // C：内容贴满窗口等比长大。
+            snapshotView.frame = clone.bounds;
+            snapshotView.autoresizingMask =
+                UIViewAutoresizingFlexibleWidth |
+                UIViewAutoresizingFlexibleHeight;
+            snapshotView.alpha = 0.0;
         } else {
-            // 图标打开：图标居中小尺寸淡出，快照贴满窗口长大。
-            CGFloat iconSide = MIN(CGRectGetWidth(fromFrame), 72.0);
-            iconView.frame = CGRectMake(
-                (CGRectGetWidth(clone.bounds) - iconSide) / 2.0,
-                (CGRectGetHeight(clone.bounds) - iconSide) / 2.0,
-                iconSide, iconSide);
-            iconView.autoresizingMask =
-                UIViewAutoresizingFlexibleLeftMargin |
-                UIViewAutoresizingFlexibleRightMargin |
-                UIViewAutoresizingFlexibleTopMargin |
-                UIViewAutoresizingFlexibleBottomMargin;
-            iconView.layer.cornerRadius = iconSide * 0.225;
-            iconView.layer.cornerCurve = kCACornerCurveContinuous;
-            iconView.clipsToBounds = YES;
-            iconView.alpha = 1.0;
-            if (snapshotView != nil) {
-                snapshotView.frame = clone.bounds;
-                snapshotView.autoresizingMask =
-                    UIViewAutoresizingFlexibleWidth |
-                    UIViewAutoresizingFlexibleHeight;
-                snapshotView.alpha = 0.0;
-            } else {
-                [clone viewWithTag:3004].alpha = 0.0;
-                [clone viewWithTag:3003].alpha = 0.0;
-                clone.backgroundColor = LCNPAverageColorForImage(
-                    [(UIImageView *)iconView image]);
-            }
+            // 无快照：去玻璃海报与名称，启动底色随窗口展开，
+            // 图标原尺寸短暂出现后淡出，不整屏白雾。
+            [clone viewWithTag:3004].alpha = 0.0;
+            [clone viewWithTag:3003].alpha = 0.0;
+            clone.backgroundColor = LCNPAverageColorForImage(
+                [(UIImageView *)iconView image]);
         }
     }
     if (!opening) {
@@ -3241,14 +3220,15 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
             bezierPathWithRoundedRect:CGRectMake(0, 0,
                 CGRectGetWidth(toFrame), CGRectGetHeight(toFrame))
                          cornerRadius:endRadius].CGPath;
-        shadowAnim.duration = 0.38;
+        shadowAnim.duration = 0.34;
         shadowAnim.timingFunction = [CAMediaTimingFunction
-            functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+            functionWithName:kCAMediaTimingFunctionEaseOut];
         clone.layer.shadowPath = (__bridge CGPathRef)shadowAnim.toValue;
         [clone.layer addAnimation:shadowAnim forKey:@"lcnpShadowPath"];
     }
     if (opening) {
-        // 圆角与 frame 同程弹簧，贴近原生连续变形。
+        // C 打开效果：弹簧弹出四周扩大，圆角同程收平。
+        // 先提交起始帧，图标/快照/圆角/frame 同一时刻起步。
         [clone layoutIfNeeded];
         [CATransaction flush];
         CASpringAnimation *radiusAnim =
@@ -3259,49 +3239,43 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
         CGFloat omega = 2.0 * M_PI / openParams.duration;
         radiusAnim.stiffness = omega * omega;
         radiusAnim.damping = 2.0 * openParams.damping * omega;
-        radiusAnim.initialVelocity = fromSwitcherCard ? 0.15 : 0.0;
+        radiusAnim.initialVelocity = 0.0;
         radiusAnim.duration = radiusAnim.settlingDuration;
         clone.layer.cornerRadius = 0.0;
         [clone.layer addAnimation:radiusAnim
                            forKey:@"lcnpLaunchCornerRadius"];
-
-        if (!fromSwitcherCard) {
-            // 仅图标打开路径：快照淡入、图标淡出放大。
-            [UIView animateWithDuration:openParams.iconFadeDuration
-                                  delay:openParams.iconFadeDelay
-                                options:UIViewAnimationOptionCurveEaseOut |
-                                        UIViewAnimationOptionBeginFromCurrentState
-                             animations:^{
-                snapshotView.alpha = 1.0;
-            } completion:nil];
-            [UIView animateWithDuration:openParams.iconFadeDuration
-                                  delay:openParams.iconFadeDelay
-                                options:UIViewAnimationOptionCurveEaseOut |
-                                        UIViewAnimationOptionBeginFromCurrentState
-                             animations:^{
-                iconView.alpha = 0.0;
-                iconView.transform = CGAffineTransformMakeScale(
-                    openParams.iconScale, openParams.iconScale);
-            } completion:nil];
-        }
-
+        [UIView animateWithDuration:openParams.iconFadeDuration
+                              delay:openParams.iconFadeDelay
+                            options:UIViewAnimationOptionCurveEaseOut |
+                                    UIViewAnimationOptionBeginFromCurrentState
+                         animations:^{
+            snapshotView.alpha = 1.0;
+        } completion:nil];
+        [UIView animateWithDuration:openParams.iconFadeDuration
+                              delay:openParams.iconFadeDelay
+                            options:UIViewAnimationOptionCurveEaseOut |
+                                    UIViewAnimationOptionBeginFromCurrentState
+                         animations:^{
+            iconView.alpha = 0.0;
+            iconView.transform = CGAffineTransformMakeScale(
+                openParams.iconScale, openParams.iconScale);
+        } completion:nil];
+        void (^expandBlock)(void) = ^{
+            clone.frame = toFrame;
+            clone.transform = CGAffineTransformIdentity;
+        };
+        void (^expandDone)(BOOL) = ^(BOOL finished) { finish(); };
         [UIView animateWithDuration:openParams.duration
                               delay:0.0
              usingSpringWithDamping:openParams.damping
               initialSpringVelocity:openParams.velocity
                             options:UIViewAnimationOptionBeginFromCurrentState |
                                     UIViewAnimationOptionAllowUserInteraction
-                         animations:^{
-            clone.frame = toFrame;
-            clone.transform = CGAffineTransformIdentity;
-        } completion:^(BOOL finished) {
-            finish();
-        }];
+                         animations:expandBlock completion:expandDone];
     } else {
-        // 收回：缩回目标框 + 圆角 + 淡出，时长略贴近原生。
-        [UIView animateWithDuration:0.38 delay:0.0
-             usingSpringWithDamping:0.90
-              initialSpringVelocity:0.12
+        [UIView animateWithDuration:0.34 delay:0.0
+             usingSpringWithDamping:0.86
+              initialSpringVelocity:0.08
                             options:UIViewAnimationOptionBeginFromCurrentState |
                                     UIViewAnimationOptionAllowUserInteraction
                          animations:^{
@@ -4744,25 +4718,23 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
     if (gesture.state == UIGestureRecognizerStateChanged) {
         if (fabs(translation.x) > fabs(translation.y) * 1.2 &&
             fabs(translation.y) < 24.0) {
-            // 横滑为主：卡片不跟竖向变换，交给滚动视图左右滑。
+            // 横滑为主：卡片不跟竖向变换，交给滚动视图左右滑，
+            // 免得横滑时卡被 pan 拽得上下抖。
             return;
         }
-        // 原生手感：上滑 1:1 跟手；下拖橡皮筋；随上滑距离轻微缩小。
         CGFloat y = translation.y < 0
             ? translation.y
-            : MIN(80.0, translation.y * 0.32);
-        // 上滑越多略缩小，但不提前发虚。
-        CGFloat progress = MAX(0.0, MIN(1.0, -y / 280.0));
+            : MIN(72.0, translation.y * 0.35);
         CGFloat scale = self.switcherPanBaseScale *
-            (1.0 - 0.06 * progress);
+            MAX(0.95, 1.0 + MIN(0.0, y) / 6000.0);
         card.transform = CGAffineTransformConcat(
             CGAffineTransformMakeScale(scale, scale),
             CGAffineTransformMakeTranslation(
                 self.switcherPanBaseTranslationX,
                 self.switcherPanBaseTranslationY + y));
-        // 拖过约 120pt 后才开始变淡，近距离保持实色。
-        CGFloat fade = MAX(0.0, MIN(1.0, (-y - 120.0) / 220.0));
-        card.alpha = self.switcherPanBaseAlpha * (1.0 - 0.55 * fade);
+        // 拖出大半才开始变淡，近距离跟手不发虚。
+        CGFloat fade = MAX(0.0, MIN(1.0, (-y - 180.0) / 240.0));
+        card.alpha = self.switcherPanBaseAlpha * (1.0 - 0.65 * fade);
         return;
     }
     if (gesture.state != UIGestureRecognizerStateEnded &&
