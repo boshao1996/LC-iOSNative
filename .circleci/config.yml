@@ -1,0 +1,31 @@
+version: 2.1
+
+jobs:
+  build:
+    macos:
+      xcode: 16.4.0
+    resource_class: m4pro.medium
+    steps:
+      - checkout
+      - run:
+          name: Build
+          command: bash scripts/build.sh
+      - run:
+          name: Verify
+          command: |
+            set -e
+            ls -l dist/
+            for f in dist/*.dylib; do
+              python3 scripts/verify_macho.py "$f"
+            done
+      - store_artifacts:
+          path: dist
+          destination: dist
+      - store_artifacts:
+          path: logs
+          destination: logs
+
+workflows:
+  build:
+    jobs:
+      - build
