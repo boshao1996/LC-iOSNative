@@ -18,18 +18,12 @@
 
 // 全局玻璃/圆角风格助手已下沉 LCNPCommon 统一提供（与 Desktop/Guest
 // 同一份实现，键名/默认值/遮罩逻辑不再三处漂移）；本文件只声明使用。
-// 签名与 LCNPCommon 统一实现一致（Name 内部钳制 0-5，
-// LaunchAnimationStyle 含旧开关迁移，StyleGlass 幂等重套）：
+// 签名与 LCNPCommon 统一实现一致（LaunchAnimationStyle 含
+// 旧开关迁移，StyleGlass 幂等重套）：
 extern id LCNPStyleStored(NSString *suffix);
 extern BOOL LCNPStyleGlassEnabled(void);
 extern CGFloat LCNPStyleTransparency(void);
 extern CGFloat LCNPStyleCorner(CGFloat radius);
-extern CGFloat LCNPStyleFontScale(void);
-extern NSInteger LCNPStyleNavBarColorIndex(void);
-extern NSString *LCNPStyleNavBarColorName(NSInteger index);
-extern UIColor *LCNPStyleNavBarColorForIndex(NSInteger index);
-extern NSInteger LCNPStyleAnimationSpeedIndex(void);
-extern CGFloat LCNPStyleAnimationSpeedFactor(void);
 extern NSInteger LCNPLaunchAnimationStyle(void);
 extern UIVisualEffectView *LCNPStyleGlass(UIVisualEffectView *view);
 
@@ -77,63 +71,6 @@ static void LCNPSettingsPatchRPathAtFileURL(NSURL *file) {
     } @catch (NSException *exception) {}
 }
 
-/// 是否插件自己的窗口：窗口类或根控制器（含导航栈内任一页）
-/// 类名以 LCNP 开头。客体应用窗口不认，动画速度不作用于它。
-static BOOL LCNPIsPluginWindow(UIWindow *window) {
-    @try {
-        if ([NSStringFromClass([window class]) hasPrefix:@"LCNP"]) {
-            return YES;
-        }
-        UIViewController *root = window.rootViewController;
-        if ([NSStringFromClass([root class]) hasPrefix:@"LCNP"]) {
-            return YES;
-        }
-        if ([root isKindOfClass:[UINavigationController class]]) {
-            for (UIViewController *vc in
-                 ((UINavigationController *)root).viewControllers) {
-                if ([NSStringFromClass([vc class]) hasPrefix:@"LCNP"]) {
-                    return YES;
-                }
-            }
-        }
-    } @catch (NSException *exception) {}
-    return NO;
-}
-
-/// 外观统一管理的即时生效项：导航栏颜色、动画速度。
-/// 动画速度默认标准 1.0，只作用于插件窗口；非插件窗口
-/// （客体/宿主）一律复位 1.0，清掉旧版全窗口倍率的残留。
-/// 新窗口出现时按当前倍率跟上，不等下次进设置页。
-static void LCNPApplyAppearanceExtras(UINavigationController *navigation) {
-    @try {
-        static dispatch_once_t onceToken;
-        dispatch_once(&onceToken, ^{
-            [[NSNotificationCenter defaultCenter]
-                addObserverForName:UIWindowDidBecomeVisibleNotification
-                            object:nil
-                             queue:[NSOperationQueue mainQueue]
-                        usingBlock:^(NSNotification *note) {
-                UIWindow *window = note.object;
-                if ([window isKindOfClass:[UIWindow class]]) {
-                    window.layer.speed = LCNPIsPluginWindow(window)
-                        ? LCNPStyleAnimationSpeedFactor() : 1.0;
-                }
-            }];
-        });
-        CGFloat factor = LCNPStyleAnimationSpeedFactor();
-        UIWindow *navigationWindow = navigation.view.window;
-        for (UIWindow *window in
-             [UIApplication sharedApplication].windows) {
-            BOOL plugin = window == navigationWindow ||
-                LCNPIsPluginWindow(window);
-            window.layer.speed = plugin ? factor : 1.0;
-        }
-        if (navigation != nil) {
-            navigation.navigationBar.tintColor =
-                LCNPStyleNavBarColorForIndex(LCNPStyleNavBarColorIndex());
-        }
-    } @catch (NSException *exception) {}
-}
 static NSString *const LCNPRepoURLString = @"https://github.com/boshao1996/LC-iOSNative";
 static NSString *const LCNPSanHeYiRepoURLString = @"https://github.com/boshao1996/LC-SanHeYi";
 static NSString *const LCNPUpdateRepo = @"boshao1996/LC-iOSNative";
@@ -1590,11 +1527,11 @@ static void LCNPConfigureNativeCell(UITableViewCell *cell, UIImage *image,
         configuration.imageProperties.cornerRadius = 6.5;
         configuration.imageToTextPadding = 12.0;
         configuration.text = title;
-        configuration.textProperties.font = [UIFont systemFontOfSize:17.0 * LCNPStyleFontScale()];
+        configuration.textProperties.font = [UIFont systemFontOfSize:17.0];
         configuration.textProperties.color = [UIColor labelColor];
         configuration.secondaryText = subtitle.length > 0 ? subtitle : nil;
         configuration.secondaryTextProperties.font =
-            [UIFont systemFontOfSize:15.0 * LCNPStyleFontScale()];
+            [UIFont systemFontOfSize:15.0];
         configuration.secondaryTextProperties.color =
             [UIColor secondaryLabelColor];
         configuration.secondaryTextProperties.numberOfLines = 2;
@@ -1744,8 +1681,7 @@ didCompleteWithError:(NSError *)error {
 @end
 
 /// 外观设置子页：原有外观项统一集中管理（自动深色/浅色、
-/// 壁纸与背景、布局密度、取色、玻璃圆角、显示大小全移入），
-/// 另补导航栏颜色、动画速度。
+/// 壁纸与背景、布局密度、取色、玻璃圆角全移入）。
 @interface LCNPAppearanceSettingsViewController : UITableViewController
 @end
 
@@ -2032,7 +1968,6 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
-    LCNPApplyAppearanceExtras(self.navigationController);
     [self.tableView reloadData];
 }
 
@@ -2045,7 +1980,6 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
         [defaults synchronize];
     }
     [[LCNPDesktopManager sharedManager] applyModuleSettings];
-    LCNPApplyAppearanceExtras(self.navigationController);
 }
 
 /// 应用组 defaults 全文件统一入口：宿主 appGroupUserDefault
@@ -2116,7 +2050,7 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
-    return 5;
+    return 4;
 }
 
 - (NSString *)tableView:(UITableView *)tableView
@@ -2125,7 +2059,7 @@ titleForHeaderInSection:(NSInteger)section {
     if (section == 1) return @"壁纸与背景";
     if (section == 2) return @"桌面排布";
     if (section == 3) return @"玻璃与圆角";
-    return @"显示与动画";
+    return nil;
 }
 
 - (NSString *)tableView:(UITableView *)tableView
@@ -2137,9 +2071,6 @@ titleForFooterInSection:(NSInteger)section {
     if (section == 1) {
         return @"内置壁纸为程序绘制的风景主题，也可从相册选图作自定义背景。";
     }
-    if (section == 4) {
-        return @"动画速度默认标准，与原生一致；只作用于插件窗口，不改应用内部动画。";
-    }
     return nil;
 }
 
@@ -2148,7 +2079,6 @@ titleForFooterInSection:(NSInteger)section {
     if (section == 0) return 3;
     if (section == 1) return 1;
     if (section == 2) return 2;
-    if (section == 3) return 3;
     return 3;
 }
 
@@ -2262,30 +2192,6 @@ titleForFooterInSection:(NSInteger)section {
             @"圆角风格",
             style == 0 ? @"小圆角"
                        : (style == 2 ? @"大圆角" : @"标准圆角"));
-        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-    } else if (section == 4 && row == 0) {
-        id value = LCNPStyleStored(@"appearance.displaySize");
-        NSInteger size = value ? [value integerValue] : 1;
-        LCNPConfigureNativeCell(cell,
-            LCNPSymbolSquareImage(@"textformat.size",
-                [UIColor systemOrangeColor]),
-            @"显示大小",
-            size == 0 ? @"小" : (size == 2 ? @"大" : @"标准"));
-        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-    } else if (section == 4 && row == 1) {
-        LCNPConfigureNativeCell(cell,
-            LCNPSymbolSquareImage(@"menubar.rectangle",
-                [UIColor systemBlueColor]),
-            @"导航栏颜色",
-            LCNPStyleNavBarColorName(LCNPStyleNavBarColorIndex()));
-        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-    } else {
-        NSInteger speed = LCNPStyleAnimationSpeedIndex();
-        LCNPConfigureNativeCell(cell,
-            LCNPSymbolSquareImage(@"gauge.with.needle.fill",
-                [UIColor systemPurpleColor]),
-            @"动画速度",
-            speed == 0 ? @"舒缓" : (speed == 2 ? @"快速" : @"标准"));
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
     }
     return cell;
@@ -2403,44 +2309,16 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
                 }];
             return;
         }
-        if ((section == 3 && row == 2) ||
-            (section == 4 && row == 0) ||
-            (section == 4 && row == 2)) {
-            BOOL corner = section == 3;
-            BOOL speed = section == 4 && row == 2;
-            NSString *suffix = corner ? @"appearance.cornerStyle"
-                : (speed ? @"appearance.animationSpeed"
-                         : @"appearance.displaySize");
+        if (section == 3 && row == 2) {
+            NSString *suffix = @"appearance.cornerStyle";
             id stored = LCNPStyleStored(suffix);
             NSInteger current = stored ? [stored integerValue] : 1;
-            [self presentChoiceSheetTitle:
-                    corner ? @"圆角风格"
-                           : (speed ? @"动画速度" : @"显示大小")
-                message:corner ? @"Dock、文件夹、卡片、弹窗圆角"
-                    : (speed ? @"默认标准与原生一致，只作用于插件窗口"
-                             : @"设置主页与功能开关卡的字体大小，不影响应用内部")
-                  names:corner ? @[@"小圆角", @"标准圆角", @"大圆角"]
-                    : (speed ? @[@"舒缓", @"标准", @"快速"]
-                             : @[@"小", @"标准", @"大"])
+            [self presentChoiceSheetTitle:@"圆角风格"
+                message:@"Dock、文件夹、卡片、弹窗圆角"
+                  names:@[@"小圆角", @"标准圆角", @"大圆角"]
                 current:current indexPath:indexPath
                 handler:^(NSInteger i) {
                     [weakSelf writeStyleValue:@(i) suffix:suffix];
-                    [weakSelf.tableView reloadData];
-                }];
-            return;
-        }
-        if (section == 4 && row == 1) {
-            NSMutableArray<NSString *> *names = [NSMutableArray array];
-            for (NSInteger i = 0; i <= 5; i++) {
-                [names addObject:LCNPStyleNavBarColorName(i)];
-            }
-            [self presentChoiceSheetTitle:@"导航栏颜色"
-                message:@"设置页导航栏按钮颜色"
-                  names:names current:LCNPStyleNavBarColorIndex()
-                indexPath:indexPath
-                handler:^(NSInteger i) {
-                    [weakSelf writeStyleValue:@(i)
-                                       suffix:@"appearance.navBarColor"];
                     [weakSelf.tableView reloadData];
                 }];
             return;
@@ -2577,7 +2455,7 @@ static NSDate *LCNPParseCertificateExpiry(SecCertificateRef cert) {
         UILabel *name = [[UILabel alloc] init];
         name.text = item[@"title"];
         name.font = [UIFont systemFontOfSize:
-            13.0 * LCNPStyleFontScale()];
+            13.0];
         name.textColor = [UIColor labelColor];
         name.adjustsFontSizeToFitWidth = YES;
         name.minimumScaleFactor = 0.75;
@@ -2664,7 +2542,7 @@ static NSDate *LCNPParseCertificateExpiry(SecCertificateRef cert) {
 heightForRowAtIndexPath:(NSIndexPath *)indexPath {
     if (!self.lcnp_nativeSubpage && indexPath.section == 0 &&
         indexPath.row == 4) {
-        return 52.0 * LCNPStyleFontScale();
+        return 52.0;
     }
     return UITableViewAutomaticDimension;
 }
@@ -2695,7 +2573,6 @@ heightForRowAtIndexPath:(NSIndexPath *)indexPath {
     [self refreshCacheSize];
     // 证书区：进原生设置子页即读宿主证书状态与到期时间。
     [self refreshCertificateStatus];
-    LCNPApplyAppearanceExtras(self.navigationController);
 }
 
 - (void)handleBackToDesktop {
@@ -2707,7 +2584,6 @@ heightForRowAtIndexPath:(NSIndexPath *)indexPath {
     // 页面复用时存储区可清大小也跟着刷新。
     if (!self.cacheBusy) [self refreshCacheSize];
     [self refreshCertificateStatus];
-    LCNPApplyAppearanceExtras(self.navigationController);
 }
 
 - (void)lcnp_reloadUpdateTableIfLoaded {
@@ -2795,16 +2671,16 @@ heightForRowAtIndexPath:(NSIndexPath *)indexPath {
 // 设置主页只放插件自己的：功能开关（含多任务管理）/
 // 外观设置入口 / 原生设置入口 / 更新 / 关于。
 // 多任务管理不单独分区，直接在功能开关区下面。
-// 原生项（宿主多任务/杂项/证书/JIT/存储）集中在
+// 原生项（宿主多任务/杂项/免 JIT 模式/JIT/存储）集中在
 // 「原生设置」子页，不直接平铺在主页。
 // cell/didSelect 内部沿用旧区号：0 功能开关 / 1 外观 /
-// 2 多任务（首行管理入口）/ 3 杂项 / 4 证书 / 5 JIT /
+// 2 多任务（首行管理入口）/ 3 杂项 / 4 免 JIT 模式 / 5 JIT /
 // 6 存储 / 7 更新 / 8 关于 / 9 原生设置入口，
 // 由 lcnp_mappedIndexPath: 把主页/子页区号映射过去，
 // 行定义与处理逻辑一份共用，不另建状态。
 - (NSIndexPath *)lcnp_mappedIndexPath:(NSIndexPath *)indexPath {
     if (self.lcnp_nativeSubpage) {
-        // 子页 0 多任务 / 1 杂项 / 2 证书 / 3 JIT / 4 存储；
+        // 子页 0 多任务 / 1 杂项 / 2 免 JIT 模式（证书）/ 3 JIT / 4 存储；
         // 多任务原生行在旧区号里整体下移一行（首行是管理入口）。
         static const NSInteger map[] = {2, 3, 4, 5, 6};
         NSInteger section = indexPath.section;
@@ -2834,7 +2710,7 @@ titleForHeaderInSection:(NSInteger)section {
     if (self.lcnp_nativeSubpage) {
         if (section == 0) return @"多任务";
         if (section == 1) return @"杂项";
-        if (section == 2) return @"证书";
+        if (section == 2) return @"免 JIT 模式";
         if (section == 3) return @"JIT";
         return @"存储";
     }
@@ -2852,7 +2728,7 @@ titleForFooterInSection:(NSInteger)section {
             return @"通过多任务模式可以同时打开多个 App。";
         }
         if (section == 2) {
-            return @"与 LC 原生设置共用同一份证书，导入后免 JIT 签名即用新证书。";
+            return @"导入证书后应用以该证书签名，无需 JIT 即可启动；与 LC 原生设置共用同一份证书。";
         }
         if (section == 3) {
             return @"与 LC 原生设置共用同一套 JIT 配置。";
@@ -2866,7 +2742,7 @@ titleForFooterInSection:(NSInteger)section {
         return @"开关即时生效。长按后台保活设置时长与省电保护。";
     }
     if (section == 1) {
-        return @"深浅、壁纸、玻璃圆角、显示与动画都在外观设置里统一管理。";
+        return @"深浅、壁纸、玻璃圆角都在外观设置里统一管理。";
     }
     return nil;
 }
@@ -3596,6 +3472,7 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
                 [defaults removeObjectForKey:@"LCCertificateData"];
                 [defaults removeObjectForKey:@"LCCertificatePassword"];
                 [defaults removeObjectForKey:@"LCCertificateUpdateDate"];
+                [defaults removeObjectForKey:@"LCAppGroupID"];
                 [defaults synchronize];
             }
             [strongSelf refreshCertificateStatus];
@@ -5194,7 +5071,6 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [self.tableView reloadData];
     if (!self.cacheBusy) [self refreshCacheSize];
     [self refreshCertificateStatus];
-    LCNPApplyAppearanceExtras(self.navigationController);
 }
 
 /// 子页边缘返回/返回手势回设置主页，不回桌面。

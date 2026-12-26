@@ -373,18 +373,11 @@ id _Nullable LCNPValueForKeySafe(id _Nullable target, NSString *key);
 /// 把任意对象尽量转成非空字符串（NSString 原样，NSURL 取 path，其他返回 nil）。
 NSString *_Nullable LCNPStringFromObject(id _Nullable object);
 
-/// 外观统一风格（玻璃/圆角/显示/导航栏色/动画速度），各文件共用。
+/// 外观统一风格（玻璃/圆角），各文件共用。
 id LCNPStyleStored(NSString *suffix);
 BOOL LCNPStyleGlassEnabled(void);
 CGFloat LCNPStyleTransparency(void);
 CGFloat LCNPStyleCorner(CGFloat radius);
-CGFloat LCNPStyleFontScale(void);
-NSInteger LCNPStyleNavBarColorIndex(void);
-NSString *LCNPStyleNavBarColorName(NSInteger index);
-UIColor *LCNPStyleNavBarColorForIndex(NSInteger index);
-UIColor *LCNPStyleNavBarColor(void);
-NSInteger LCNPStyleAnimationSpeedIndex(void);
-CGFloat LCNPStyleAnimationSpeedFactor(void);
 UIVisualEffectView *LCNPStyleGlass(UIVisualEffectView *view);
 
 NS_ASSUME_NONNULL_END

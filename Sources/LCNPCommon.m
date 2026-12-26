@@ -165,45 +165,6 @@ CGFloat LCNPStyleCorner(CGFloat radius) {
     CGFloat factor = (style == 0 ? 0.72 : (style == 2 ? 1.32 : 1.0));
     return radius * factor;
 }
-CGFloat LCNPStyleFontScale(void) {
-    id value = LCNPStyleStored(@"appearance.displaySize");
-    NSInteger style = value ? [value integerValue] : 1;
-    return style == 0 ? 0.9 : (style == 2 ? 1.1 : 1.0);
-}
-NSInteger LCNPStyleNavBarColorIndex(void) {
-    id value = LCNPStyleStored(@"appearance.navBarColor");
-    NSInteger index = value ? [value integerValue] : 0;
-    return (index >= 0 && index <= 5) ? index : 0;
-}
-NSString *LCNPStyleNavBarColorName(NSInteger index) {
-    // 函数内钳制：新调用方传未钳制值也不越界。
-    NSInteger clamped = MIN(5, MAX(0, index));
-    return @[@"跟随系统", @"蓝色", @"紫色", @"粉色", @"绿色",
-             @"橙色"][clamped];
-}
-UIColor *LCNPStyleNavBarColorForIndex(NSInteger index) {
-    switch (index) {
-        case 1: return [UIColor systemBlueColor];
-        case 2: return [UIColor systemPurpleColor];
-        case 3: return [UIColor systemPinkColor];
-        case 4: return [UIColor systemGreenColor];
-        case 5: return [UIColor systemOrangeColor];
-        default: return nil;
-    }
-}
-UIColor *LCNPStyleNavBarColor(void) {
-    return LCNPStyleNavBarColorForIndex(LCNPStyleNavBarColorIndex());
-}
-NSInteger LCNPStyleAnimationSpeedIndex(void) {
-    id value = LCNPStyleStored(@"appearance.animationSpeed");
-    NSInteger index = value ? [value integerValue] : 1;
-    return (index >= 0 && index <= 2) ? index : 1;
-}
-CGFloat LCNPStyleAnimationSpeedFactor(void) {
-    NSInteger index = LCNPStyleAnimationSpeedIndex();
-    return index == 0 ? 0.8 : (index == 2 ? 1.25 : 1.0);
-}
-
 // 进应用动画样式：0 原生展开（默认）/ 1 淡入淡出 / 2 关闭。
 // 新键双写应用组+standard；无新键时按旧开关迁移：
 // 原开=原生展开，原关=关闭，旧用户观感不变。旧开关与
@@ -805,8 +766,7 @@ void LCNPApplyLiquidGlassEdge(UIView *view, CGFloat cornerRadius) {
                 isEqualToString:@"LCNPLiquidGlassHighlight"]) {
             sublayer.frame = view.bounds;
             sublayer.cornerRadius = cornerRadius;
-            sublayer.autoresizingMask =
-                kCALayerWidthSizable | kCALayerHeightSizable;
+            // iOS CALayer 无 autoresizingMask，frame 已在上面按 bounds 重设
             return;
         }
     }
@@ -824,8 +784,6 @@ void LCNPApplyLiquidGlassEdge(UIView *view, CGFloat cornerRadius) {
     highlight.cornerRadius = cornerRadius;
     highlight.cornerCurve = kCACornerCurveContinuous;
     highlight.masksToBounds = YES;
-    highlight.autoresizingMask =
-        kCALayerWidthSizable | kCALayerHeightSizable;
     [view.layer insertSublayer:highlight atIndex:0];
 }
 

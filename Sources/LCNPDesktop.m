@@ -19,9 +19,6 @@ extern id LCNPStyleStored(NSString *suffix);
 extern BOOL LCNPStyleGlassEnabled(void);
 extern CGFloat LCNPStyleTransparency(void);
 extern CGFloat LCNPStyleCorner(CGFloat radius);
-extern CGFloat LCNPStyleFontScale(void);
-extern UIColor *LCNPStyleNavBarColor(void);
-extern CGFloat LCNPStyleAnimationSpeedFactor(void);
 extern NSInteger LCNPLaunchAnimationStyle(void);
 extern UIVisualEffectView *LCNPStyleGlass(UIVisualEffectView *view);
 
@@ -706,7 +703,7 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
     [self.installOverlayView addSubview:self.installSymbolView];
 
     self.nameLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-    self.nameLabel.font = [UIFont systemFontOfSize:12.0 * LCNPStyleFontScale()];
+    self.nameLabel.font = [UIFont systemFontOfSize:12.0];
     self.nameLabel.textColor = [UIColor whiteColor];
     self.nameLabel.textAlignment = NSTextAlignmentCenter;
     self.nameLabel.numberOfLines = 2;
@@ -715,7 +712,7 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
     [self addSubview:self.nameLabel];
 
     self.versionLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-    self.versionLabel.font = [UIFont systemFontOfSize:13.5 * LCNPStyleFontScale()];
+    self.versionLabel.font = [UIFont systemFontOfSize:13.5];
     self.versionLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.65];
     self.versionLabel.numberOfLines = 1;
     self.versionLabel.lineBreakMode = NSLineBreakByTruncatingTail;
@@ -1295,7 +1292,7 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
         CGFloat textX = CGRectGetMaxX(self.iconImageView.frame) + 12.0;
         CGFloat textW = MAX(40.0, CGRectGetWidth(self.bounds) - textX - 10.0);
         CGFloat midY = CGRectGetHeight(self.bounds) / 2.0;
-        self.nameLabel.font = [UIFont systemFontOfSize:17.0 * LCNPStyleFontScale()
+        self.nameLabel.font = [UIFont systemFontOfSize:17.0
                                                 weight:UIFontWeightSemibold];
         self.nameLabel.textAlignment = NSTextAlignmentLeft;
         self.nameLabel.numberOfLines = 1;
@@ -1303,7 +1300,7 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
         self.versionLabel.textAlignment = NSTextAlignmentLeft;
         self.versionLabel.frame = CGRectMake(textX, midY + 2.0, textW, 20.0);
     } else {
-        self.nameLabel.font = [UIFont systemFontOfSize:12.0 * LCNPStyleFontScale()];
+        self.nameLabel.font = [UIFont systemFontOfSize:12.0];
         self.nameLabel.textAlignment = NSTextAlignmentCenter;
         // 手机竖屏紧凑格又窄又矮，塞不下两行标题：改单行
         // 省略号截断，文字不压下一行图标；其余格（舒适/
@@ -2935,12 +2932,9 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
     CGFloat transparency = LCNPStyleTransparency();
     @try {
         signature = [NSString stringWithFormat:
-            @"%d|%@|%@|%@|%@|%d|%d|%ld|%ld|%d|%.3f",
+            @"%d|%@|%d|%d|%ld|%ld|%d|%.3f",
             LCNPStyleGlassEnabled() ? 1 : 0,
             LCNPStyleStored(@"appearance.cornerStyle") ?: @"-",
-            LCNPStyleStored(@"appearance.displaySize") ?: @"-",
-            LCNPStyleStored(@"appearance.navBarColor") ?: @"-",
-            LCNPStyleStored(@"appearance.animationSpeed") ?: @"-",
             [LCNPSettings dockEnabled] ? 1 : 0,
             [LCNPSettings searchEnabled] ? 1 : 0,
             (long)[LCNPSettings desktopLayoutMode],
@@ -2959,18 +2953,9 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
     self.appliedGlassTransparency = transparency;
     self.hasAppliedModuleSettings = YES;
 
-    // 轻量即时项两种路径都跑：常驻玻璃、导航栏颜色/动画
-    // 速度、壁纸不透明度/压暗、Dock/搜索显隐。
+    // 轻量即时项两种路径都跑：常驻玻璃、壁纸不透明度/压暗、
+    // Dock/搜索显隐。
     @try { [self reapplyResidentGlassStyle]; } @catch (NSException *e) {}
-    @try {
-        CGFloat factor = LCNPStyleAnimationSpeedFactor();
-        for (UIWindow *window in
-             [UIApplication sharedApplication].windows) {
-            window.layer.speed = factor;
-        }
-        self.settingsNavigationController.navigationBar.tintColor =
-            LCNPStyleNavBarColor();
-    } @catch (NSException *e) {}
     @try { [self applyWallpaperOpacity]; } @catch (NSException *e) {}
     @try { [self updateWallpaperDimAnimated:YES]; } @catch (NSException *e) {}
     @try {
@@ -9148,8 +9133,7 @@ didFinishPicking:(NSArray<PHPickerResult *> *)results {
     self.launchAnimationStartTime =
         [NSProcessInfo processInfo].systemUptime;
     if (fadeStyle) {
-        // 桌面淡出、启动层淡入交叉过渡约 0.30 秒；动画速度
-        // 倍率走窗口 layer.speed 自动叠加。客体就绪后
+        // 桌面淡出、启动层淡入交叉过渡约 0.30 秒。客体就绪后
         // deferLaunchReveal 再淡出启动层露客体，不闪黑。
         [UIView animateWithDuration:0.30 delay:0.0
                             options:UIViewAnimationOptionCurveEaseInOut |

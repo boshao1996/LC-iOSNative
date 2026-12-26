@@ -19,11 +19,10 @@
 - (void)refreshFloatingBallVisibility;
 @end
 
-// 全局玻璃/圆角/显示大小/进应用动画样式：统一实现下沉
+// 全局玻璃/圆角/进应用动画样式：统一实现下沉
 // LCNPCommon.m，此处只留同签名 extern 声明兼容（头文件
-// 同步后可删声明）。显示大小套切换卡名称与无快照海报名称。
+// 同步后可删声明）。
 extern CGFloat LCNPStyleCorner(CGFloat radius);
-extern CGFloat LCNPStyleFontScale(void);
 extern NSInteger LCNPLaunchAnimationStyle(void);
 extern UIVisualEffectView *LCNPStyleGlass(UIVisualEffectView *view);
 
@@ -3296,7 +3295,7 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
     name.text = app.effectiveDisplayName.length > 0
         ? app.effectiveDisplayName
         : (state.title.length > 0 ? state.title : @"应用");
-    name.font = [UIFont systemFontOfSize:19.0 * LCNPStyleFontScale()
+    name.font = [UIFont systemFontOfSize:19.0
                                    weight:UIFontWeightSemibold];
     name.textColor = [UIColor whiteColor];
     name.textAlignment = NSTextAlignmentCenter;
@@ -3424,7 +3423,7 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
         [clone layoutIfNeeded];
         [CATransaction flush];
         // 打开：快照淡入盖桌面/切换卡；回桌面：快照淡出露桌面。
-        // 约 0.30 秒交叉过渡，动画速度倍率走窗口 layer.speed
+        // 约 0.30 秒交叉过渡
         // 自动叠加；横屏 frame 用场景坐标，不改方向。
         [UIView animateWithDuration:0.30 delay:0.0
                             options:UIViewAnimationOptionCurveEaseInOut |
@@ -4703,7 +4702,7 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
     UILabel *nameLabel = [[UILabel alloc] initWithFrame:CGRectMake(
         36.0, 0.0, MAX(40.0, size.width - 44.0), 26.0)];
     nameLabel.text = name;
-    nameLabel.font = [UIFont systemFontOfSize:15.0 * LCNPStyleFontScale()
+    nameLabel.font = [UIFont systemFontOfSize:15.0
                                    weight:UIFontWeightSemibold];
     nameLabel.textColor = [UIColor whiteColor];
     nameLabel.lineBreakMode = NSLineBreakByTruncatingTail;
