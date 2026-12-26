@@ -3092,7 +3092,7 @@ titleForFooterInSection:(NSInteger)section {
                 @"日夜间模式",
                 LCNPAppearanceModeName(LCNPAppearanceModeCurrent()));
             cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-        } else if (actionRow == 1) {
+        } else if (indexPath.row == 1) {
             LCNPConfigureNativeCell(cell,
                 LCNPSymbolSquareImage(@"paintpalette.fill",
                     [UIColor systemPinkColor]),
