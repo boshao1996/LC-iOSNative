@@ -419,10 +419,11 @@ static LCNPDesktopLayoutMode LCNPDesktopLayoutModeNormalized(NSInteger mode) {
     } @catch (NSException *exception) {}
 }
 static NSInteger LCNPDesktopLayoutDensityCache = -1;
-// 已删的超紧凑旧存值 3 统一迁移到紧凑；其余无效值回落默认舒适。
+// 紧凑档已删：旧存值 2（紧凑）/3（超紧凑）统一迁移到标准；
+// 其余无效值回落默认舒适。只剩 0 标准 / 1 舒适两档。
 static NSInteger LCNPDesktopLayoutDensityNormalized(NSInteger density) {
-    if (density == 3) return 2;
-    return (density >= 0 && density <= 2) ? density : 1;
+    if (density == 2 || density == 3) return 0;
+    return (density == 0 || density == 1) ? density : 1;
 }
 + (NSInteger)desktopLayoutDensity {
     if (LCNPDesktopLayoutDensityCache >= 0) {
@@ -478,19 +479,12 @@ static NSInteger LCNPDesktopLayoutDensityNormalized(NSInteger density) {
 + (NSString *)nameForDesktopLayoutDensity:(NSInteger)density {
     switch (LCNPDesktopLayoutDensityNormalized(density)) {
         case 1: return @"舒适";
-        case 2: return @"紧凑";
         default: return @"标准";
     }
 }
 + (CGFloat)desktopLayoutDensityFactor {
     switch ([self desktopLayoutDensity]) {
         case 1: return 1.12;
-        case 2:
-            // 极简图标紧凑行数由 Desktop 按 58 图标小
-            // 步距直算，不走密度系数；iOS 网格仍 0.88。
-            return [self desktopLayoutMode] ==
-                           LCNPDesktopLayoutModeNative
-                       ? 1.0 : 0.88;
         default: return 1.0;
     }
 }
@@ -509,42 +503,164 @@ static UIColor *LCNPThemeColor(CGFloat r, CGFloat g, CGFloat b) {
                             blue:b / 255.0 alpha:1.0];
 }
 
-+ (NSArray<NSDictionary *> *)wallpaperThemes {
-    // 九套主题（程序绘制）：八套风景（天空渐变+光斑+剪影层次）+ 一套极简渐变。
++ (NSArray<NSDictionary *> *)allWallpaperThemes {
+    // 主题池 27 套（程序绘制）：9 个场景各 3 套配色/名字。
     static NSArray<NSDictionary *> *themes = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
         themes = @[
-            @{@"id": @"sunsetSea", @"name": @"日落海边", @"colors": @[
+            @{@"id": @"sunsetSea", @"scene": @"sunsetSea", @"name": @"日落海边", @"colors": @[
                 LCNPThemeColor(72, 42, 118), LCNPThemeColor(214, 84, 96),
                 LCNPThemeColor(252, 170, 92)]},
-            @{@"id": @"starrySnowMountain", @"name": @"星空雪山", @"colors": @[
+            @{@"id": @"starrySnowMountain", @"scene": @"starrySnowMountain", @"name": @"星空雪山", @"colors": @[
                 LCNPThemeColor(6, 12, 44), LCNPThemeColor(22, 44, 96),
                 LCNPThemeColor(72, 110, 168)]},
-            @{@"id": @"forestDawn", @"name": @"森林晨光", @"colors": @[
+            @{@"id": @"forestDawn", @"scene": @"forestDawn", @"name": @"森林晨光", @"colors": @[
                 LCNPThemeColor(16, 66, 84), LCNPThemeColor(52, 138, 122),
                 LCNPThemeColor(196, 226, 168)]},
-            @{@"id": @"auroraLake", @"name": @"极光湖面", @"colors": @[
+            @{@"id": @"auroraLake", @"scene": @"auroraLake", @"name": @"极光湖面", @"colors": @[
                 LCNPThemeColor(4, 14, 38), LCNPThemeColor(10, 42, 78),
                 LCNPThemeColor(18, 92, 96)]},
-            @{@"id": @"beachDay", @"name": @"晴空海滩", @"colors": @[
+            @{@"id": @"beachDay", @"scene": @"beachDay", @"name": @"晴空海滩", @"colors": @[
                 LCNPThemeColor(52, 140, 232), LCNPThemeColor(120, 200, 244),
                 LCNPThemeColor(214, 242, 250)]},
-            @{@"id": @"sakuraBloom", @"name": @"樱花春日", @"colors": @[
+            @{@"id": @"sakuraBloom", @"scene": @"sakuraBloom", @"name": @"樱花春日", @"colors": @[
                 LCNPThemeColor(126, 168, 232), LCNPThemeColor(246, 184, 210),
                 LCNPThemeColor(255, 232, 238)]},
-            @{@"id": @"tropicalIsland", @"name": @"热带海岛", @"colors": @[
+            @{@"id": @"tropicalIsland", @"scene": @"tropicalIsland", @"name": @"热带海岛", @"colors": @[
                 LCNPThemeColor(36, 150, 214), LCNPThemeColor(80, 214, 220),
                 LCNPThemeColor(255, 238, 190)]},
-            @{@"id": @"mapleAutumn", @"name": @"红枫秋日", @"colors": @[
+            @{@"id": @"mapleAutumn", @"scene": @"mapleAutumn", @"name": @"红枫秋日", @"colors": @[
                 LCNPThemeColor(92, 54, 112), LCNPThemeColor(226, 104, 62),
                 LCNPThemeColor(252, 190, 104)]},
-            @{@"id": @"minimalGradient", @"name": @"极简渐变", @"colors": @[
+            @{@"id": @"minimalGradient", @"scene": @"minimalGradient", @"name": @"极简渐变", @"colors": @[
                 LCNPThemeColor(32, 48, 110), LCNPThemeColor(86, 96, 205),
                 LCNPThemeColor(46, 178, 190)]},
+            @{@"id": @"sunsetSea2", @"scene": @"sunsetSea", @"name": @"晚霞海岸", @"colors": @[
+                LCNPThemeColor(88, 36, 104), LCNPThemeColor(238, 104, 92),
+                LCNPThemeColor(255, 196, 110)]},
+            @{@"id": @"sunsetSea3", @"scene": @"sunsetSea", @"name": @"暮色海湾", @"colors": @[
+                LCNPThemeColor(44, 34, 92), LCNPThemeColor(168, 72, 116),
+                LCNPThemeColor(244, 150, 96)]},
+            @{@"id": @"starrySnowMountain2", @"scene": @"starrySnowMountain", @"name": @"月夜雪峰", @"colors": @[
+                LCNPThemeColor(10, 18, 58), LCNPThemeColor(34, 62, 120),
+                LCNPThemeColor(96, 140, 196)]},
+            @{@"id": @"starrySnowMountain3", @"scene": @"starrySnowMountain", @"name": @"银河群山", @"colors": @[
+                LCNPThemeColor(16, 10, 52), LCNPThemeColor(52, 44, 112),
+                LCNPThemeColor(110, 118, 190)]},
+            @{@"id": @"forestDawn2", @"scene": @"forestDawn", @"name": @"林间薄雾", @"colors": @[
+                LCNPThemeColor(28, 82, 88), LCNPThemeColor(86, 160, 140),
+                LCNPThemeColor(220, 238, 190)]},
+            @{@"id": @"forestDawn3", @"scene": @"forestDawn", @"name": @"青翠山林", @"colors": @[
+                LCNPThemeColor(10, 54, 62), LCNPThemeColor(34, 120, 96),
+                LCNPThemeColor(150, 214, 150)]},
+            @{@"id": @"auroraLake2", @"scene": @"auroraLake", @"name": @"极光夜幕", @"colors": @[
+                LCNPThemeColor(6, 20, 52), LCNPThemeColor(18, 62, 102),
+                LCNPThemeColor(28, 120, 118)]},
+            @{@"id": @"auroraLake3", @"scene": @"auroraLake", @"name": @"湖畔星光", @"colors": @[
+                LCNPThemeColor(12, 16, 48), LCNPThemeColor(34, 52, 104),
+                LCNPThemeColor(52, 110, 140)]},
+            @{@"id": @"beachDay2", @"scene": @"beachDay", @"name": @"碧海蓝天", @"colors": @[
+                LCNPThemeColor(36, 122, 220), LCNPThemeColor(92, 188, 242),
+                LCNPThemeColor(196, 238, 252)]},
+            @{@"id": @"beachDay3", @"scene": @"beachDay", @"name": @"夏日海岸", @"colors": @[
+                LCNPThemeColor(64, 158, 236), LCNPThemeColor(140, 214, 246),
+                LCNPThemeColor(236, 248, 238)]},
+            @{@"id": @"sakuraBloom2", @"scene": @"sakuraBloom", @"name": @"粉樱漫天", @"colors": @[
+                LCNPThemeColor(150, 170, 238), LCNPThemeColor(252, 196, 220),
+                LCNPThemeColor(255, 240, 244)]},
+            @{@"id": @"sakuraBloom3", @"scene": @"sakuraBloom", @"name": @"春日花海", @"colors": @[
+                LCNPThemeColor(104, 156, 226), LCNPThemeColor(232, 168, 206),
+                LCNPThemeColor(255, 226, 214)]},
+            @{@"id": @"tropicalIsland2", @"scene": @"tropicalIsland", @"name": @"椰影海岛", @"colors": @[
+                LCNPThemeColor(24, 138, 204), LCNPThemeColor(64, 202, 212),
+                LCNPThemeColor(255, 244, 200)]},
+            @{@"id": @"tropicalIsland3", @"scene": @"tropicalIsland", @"name": @"碧海环礁", @"colors": @[
+                LCNPThemeColor(18, 120, 196), LCNPThemeColor(72, 222, 226),
+                LCNPThemeColor(224, 250, 220)]},
+            @{@"id": @"mapleAutumn2", @"scene": @"mapleAutumn", @"name": @"枫林晚照", @"colors": @[
+                LCNPThemeColor(104, 44, 96), LCNPThemeColor(242, 118, 58),
+                LCNPThemeColor(255, 206, 116)]},
+            @{@"id": @"mapleAutumn3", @"scene": @"mapleAutumn", @"name": @"秋意山林", @"colors": @[
+                LCNPThemeColor(76, 44, 96), LCNPThemeColor(204, 88, 64),
+                LCNPThemeColor(246, 176, 96)]},
+            @{@"id": @"minimalGradient2", @"scene": @"minimalGradient", @"name": @"雾蓝渐变", @"colors": @[
+                LCNPThemeColor(52, 72, 128), LCNPThemeColor(104, 132, 214),
+                LCNPThemeColor(96, 196, 210)]},
+            @{@"id": @"minimalGradient3", @"scene": @"minimalGradient", @"name": @"青紫流光", @"colors": @[
+                LCNPThemeColor(48, 36, 104), LCNPThemeColor(118, 82, 198),
+                LCNPThemeColor(64, 196, 188)]},
         ];
     });
     return themes;
+}
+
+static NSArray<NSDictionary *> *LCNPWallpaperBatch = nil;
+static NSString *LCNPWallpaperBatchDay = nil;
+
+/// 按种子抽 9 套：9 个场景各抽 1 套配色，顺序打乱。
++ (NSArray<NSDictionary *> *)wallpaperBatchWithSeed:(uint32_t)seed {
+    NSMutableDictionary<NSString *, NSMutableArray *> *byScene =
+        [NSMutableDictionary dictionary];
+    NSMutableArray<NSString *> *scenes = [NSMutableArray array];
+    for (NSDictionary *theme in [self allWallpaperThemes]) {
+        NSString *scene = theme[@"scene"] ?: theme[@"id"];
+        if (byScene[scene] == nil) {
+            byScene[scene] = [NSMutableArray array];
+            [scenes addObject:scene];
+        }
+        [byScene[scene] addObject:theme];
+    }
+    uint32_t state = seed ?: 1;
+    for (NSInteger i = (NSInteger)scenes.count - 1; i > 0; i--) {
+        state = state * 1664525u + 1013904223u;
+        NSInteger j = (state >> 8) % (uint32_t)(i + 1);
+        [scenes exchangeObjectAtIndex:i withObjectAtIndex:j];
+    }
+    NSMutableArray<NSDictionary *> *batch = [NSMutableArray array];
+    for (NSString *scene in scenes) {
+        NSArray *variants = byScene[scene];
+        state = state * 1664525u + 1013904223u;
+        [batch addObject:variants[(state >> 8) % variants.count]];
+    }
+    return [batch copy];
+}
+
+/// 今日 9 套：按本地日期种子随机，同一天不变、跨天换一批；
+/// 点「换一批」后当天以手动抽的为准（见 refreshWallpaperThemes）。
++ (NSArray<NSDictionary *> *)wallpaperThemes {
+    NSDateFormatter *formatter = [[NSDateFormatter alloc] init];
+    formatter.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+    formatter.dateFormat = @"yyyyMMdd";
+    NSString *today = [formatter stringFromDate:[NSDate date]];
+    @synchronized ([LCNPSettings class]) {
+        if (LCNPWallpaperBatch != nil &&
+            [LCNPWallpaperBatchDay isEqualToString:today]) {
+            return LCNPWallpaperBatch;
+        }
+        uint32_t seed = (uint32_t)[today integerValue] * 2654435761u;
+        LCNPWallpaperBatch = [self wallpaperBatchWithSeed:seed];
+        LCNPWallpaperBatchDay = [today copy];
+        return LCNPWallpaperBatch;
+    }
+}
+
+/// 换一批：真随机重抽 9 套（与当前批不同），当天内保持。
++ (NSArray<NSDictionary *> *)refreshWallpaperThemes {
+    NSArray<NSDictionary *> *current = [self wallpaperThemes];
+    NSMutableSet<NSString *> *currentIDs = [NSMutableSet set];
+    for (NSDictionary *theme in current) [currentIDs addObject:theme[@"id"]];
+    NSArray<NSDictionary *> *batch = current;
+    for (NSInteger attempt = 0; attempt < 12; attempt++) {
+        batch = [self wallpaperBatchWithSeed:arc4random()];
+        NSMutableSet<NSString *> *ids = [NSMutableSet set];
+        for (NSDictionary *theme in batch) [ids addObject:theme[@"id"]];
+        if (![ids isEqualToSet:currentIDs]) break;
+    }
+    @synchronized ([LCNPSettings class]) {
+        LCNPWallpaperBatch = batch;
+    }
+    return batch;
 }
 
 /// 旧八套纯色/渐变主题 id 映射到最接近的风景主题。
@@ -1016,7 +1132,7 @@ static BOOL LCNPWallpaperThemeCacheLoaded = NO;
 + (NSDictionary *)wallpaperThemeForID:(NSString *)themeID {
     if (themeID.length == 0) return nil;
     themeID = LCNPMappedWallpaperThemeID(themeID);
-    for (NSDictionary *theme in [self wallpaperThemes]) {
+    for (NSDictionary *theme in [self allWallpaperThemes]) {
         if ([theme[@"id"] isEqualToString:themeID]) return theme;
     }
     return nil;
@@ -1109,7 +1225,7 @@ static BOOL LCNPWallpaperThemeCacheLoaded = NO;
     format.opaque = YES;
     UIGraphicsImageRenderer *renderer =
         [[UIGraphicsImageRenderer alloc] initWithSize:size format:format];
-    NSString *sceneID = theme[@"id"];
+    NSString *sceneID = theme[@"scene"] ?: theme[@"id"];
     NSArray<UIColor *> *sky = theme[@"colors"];
     UIImage *image = [renderer imageWithActions:
         ^(UIGraphicsImageRendererContext *ctx) {
@@ -1996,7 +2112,7 @@ static NSString *LCNPGitHubProxyCurrentDetail(void) {
     *testDetails;
 @property (nonatomic, assign) BOOL loadingList;
 @property (nonatomic, assign) BOOL listFailed;
-/// 本页测速进行中：未测到的先显示，测出暂不可用即隐藏。
+/// 本页测速进行中（暂不可用含测速中一律不显示，见 visibleProxies）。
 @property (nonatomic, assign) BOOL speedTesting;
 @end
 
@@ -2044,14 +2160,17 @@ static NSString *LCNPGitHubProxyCurrentDetail(void) {
 
 /// 显示用列表：暂不可用的代理不显示（底层全列表不变，
 /// 下载轮换照旧；下次进页复测，恢复可用自动回来）。
-/// 测速中未测到的先显示，测出暂不可用随即隐藏。
+/// 上轮已测不可用的进页即隐藏——测速中也一样，不等本轮
+/// 复测到它才藏（不可用排最后复测，放行会整轮测速都露着）；
+/// 本轮复测转可用的凭 testDetails 立即回来显示，
+/// 本轮新测出不可用的随即隐藏。未测过的照常显示。
 - (NSArray<NSDictionary *> *)visibleProxies {
     NSMutableArray<NSDictionary *> *visible =
         [NSMutableArray array];
     for (NSDictionary *entry in self.proxies) {
         NSString *detail = self.testDetails[entry[@"base"]];
         if ([detail isEqualToString:@"暂不可用"]) continue;
-        if (!self.speedTesting &&
+        if (detail == nil &&
             [entry[@"hasMeasured"] boolValue] &&
             ![entry[@"measuredOK"] boolValue]) {
             continue;
@@ -2973,7 +3092,7 @@ titleForFooterInSection:(NSInteger)section {
                 @"日夜间模式",
                 LCNPAppearanceModeName(LCNPAppearanceModeCurrent()));
             cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-        } else if (indexPath.row == 1) {
+        } else if (actionRow == 1) {
             LCNPConfigureNativeCell(cell,
                 LCNPSymbolSquareImage(@"paintpalette.fill",
                     [UIColor systemPinkColor]),
@@ -3339,7 +3458,7 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
                 NSArray<NSNumber *> *values = isLayout
                     ? @[@(LCNPDesktopLayoutModeSanHeYiGrid),
                         @(LCNPDesktopLayoutModeNative)]
-                    : @[@1, @0, @2];
+                    : @[@1, @0];
                 NSMutableArray<NSString *> *names = [NSMutableArray array];
                 NSInteger current = 0;
                 for (NSInteger i = 0; i < (NSInteger)values.count; i++) {
@@ -3357,8 +3476,7 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
                 UIAlertController *sheet = [UIAlertController
                     alertControllerWithTitle:isLayout ? @"桌面布局"
                                                       : @"布局密度"
-                    message:isLayout ? nil
-                        : @"紧凑档一屏放更多，桌面下方空位会被利用起来"
+                    message:nil
                     preferredStyle:UIAlertControllerStyleActionSheet];
                 __weak typeof(self) weakSelf = self;
                 for (NSInteger i = 0; i < (NSInteger)names.count; i++) {
@@ -5747,6 +5865,9 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
 @property (nonatomic, assign) BOOL photoProcessing;
 @property (nonatomic, assign) NSUInteger photoPickGeneration;
 @property (nonatomic, weak) UILabel *wallpaperOpacityValueLabel;
+@property (nonatomic, strong) UIImage *customPreviewImage;
+@property (nonatomic, assign) NSUInteger customPreviewDataLength;
+@property (nonatomic, assign) BOOL customPreviewIsGIF;
 - (void)showPhotoLoading:(NSString *)text;
 - (void)hidePhotoLoading;
 - (NSUInteger)beginPhotoProcessing;
@@ -5766,6 +5887,9 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [super viewDidLoad];
     LCNPApplyNativeTableStyle(self, @"壁纸与背景");
     [self lcnp_installEdgeSwipeBackWithTarget:nil action:NULL];
+    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
+        initWithTitle:@"换一批" style:UIBarButtonItemStylePlain
+               target:self action:@selector(handleRefreshWallpaperBatch)];
 }
 
 - (void)showPhotoLoading:(NSString *)text {
@@ -5861,7 +5985,7 @@ titleForHeaderInSection:(NSInteger)section {
 - (NSString *)tableView:(UITableView *)tableView
 titleForFooterInSection:(NSInteger)section {
     if (section == 0) {
-        return @"点主题立即换桌面背景并记住选择，同时清除相册图片；"
+        return @"内置壁纸每天随机 9 套，点右上「换一批」再抽 9 套；点主题立即换桌面背景并记住选择，同时清除相册图片；"
                @"从相册选图则取消主题。恢复默认回到原渐变。";
     }
     if (section == 2) {
@@ -5875,7 +5999,9 @@ titleForFooterInSection:(NSInteger)section {
 - (NSInteger)tableView:(UITableView *)tableView
  numberOfRowsInSection:(NSInteger)section {
     if (section == 0) return 1;
-    return section == 1 ? 3 : 1;
+    // 已选自定义图时区首加预览行，点按预览即更换。
+    return section == 1
+        ? ([LCNPSettings hasCustomWallpaper] ? 4 : 3) : 1;
 }
 
 - (CGFloat)tableView:(UITableView *)tableView
@@ -5887,6 +6013,8 @@ heightForRowAtIndexPath:(NSIndexPath *)indexPath {
             + (rows - 1) * 12.0 + 8.0;
     }
     if (indexPath.section == 2) return 76.0;
+    if (indexPath.section == 1 && indexPath.row == 0 &&
+        [LCNPSettings hasCustomWallpaper]) return 196.0;
     return UITableViewAutomaticDimension;
 }
 
@@ -6024,12 +6152,86 @@ heightForRowAtIndexPath:(NSIndexPath *)indexPath {
         self.wallpaperOpacityValueLabel = value;
         return cell;
     }
+    BOOL hasCustom = [LCNPSettings hasCustomWallpaper];
+    if (hasCustom && indexPath.row == 0) {
+        UITableViewCell *cell = LCNPCell(tableView,
+            @"LCNPThemePreviewCell", UITableViewCellStyleDefault);
+        cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+        cell.accessoryView = nil;
+        cell.accessoryType = UITableViewCellAccessoryNone;
+        cell.textLabel.text = nil;
+        cell.detailTextLabel.text = nil;
+        for (UIView *subview in [cell.contentView.subviews copy]) {
+            [subview removeFromSuperview];
+        }
+        NSData *data = [LCNPSettings customWallpaperData];
+        if (self.customPreviewImage == nil ||
+            self.customPreviewDataLength != data.length) {
+            self.customPreviewImage = [LCNPSettings
+                wallpaperImageFromData:data maxLongEdge:600.0];
+            self.customPreviewDataLength = data.length;
+            self.customPreviewIsGIF =
+                [LCNPSettings isAnimatedGIFData:data];
+        }
+        UIImageView *preview = [[UIImageView alloc] init];
+        preview.translatesAutoresizingMaskIntoConstraints = NO;
+        preview.image = self.customPreviewImage;
+        preview.contentMode = UIViewContentModeScaleAspectFill;
+        preview.clipsToBounds = YES;
+        preview.layer.cornerRadius = 14.0;
+        preview.layer.cornerCurve = kCACornerCurveContinuous;
+        preview.layer.borderWidth = 2.5;
+        preview.layer.borderColor = [UIColor systemBlueColor].CGColor;
+        preview.backgroundColor =
+            [UIColor secondarySystemGroupedBackgroundColor];
+        UILabel *caption = [[UILabel alloc] init];
+        caption.translatesAutoresizingMaskIntoConstraints = NO;
+        caption.text = self.customPreviewIsGIF
+            ? @"已选 GIF · 点按更换" : @"已选图片 · 点按更换";
+        caption.font = [UIFont systemFontOfSize:13.0
+                                         weight:UIFontWeightSemibold];
+        caption.textColor = [UIColor systemBlueColor];
+        caption.textAlignment = NSTextAlignmentCenter;
+        UIImageView *check = [[UIImageView alloc] initWithImage:
+            [UIImage systemImageNamed:@"checkmark.circle.fill"]];
+        check.translatesAutoresizingMaskIntoConstraints = NO;
+        check.tintColor = [UIColor systemBlueColor];
+        check.backgroundColor = [UIColor whiteColor];
+        check.layer.cornerRadius = 11.0;
+        check.clipsToBounds = YES;
+        [cell.contentView addSubview:preview];
+        [cell.contentView addSubview:caption];
+        [preview addSubview:check];
+        [NSLayoutConstraint activateConstraints:@[
+            [preview.leadingAnchor constraintEqualToAnchor:
+                cell.contentView.leadingAnchor constant:16.0],
+            [preview.trailingAnchor constraintEqualToAnchor:
+                cell.contentView.trailingAnchor constant:-16.0],
+            [preview.topAnchor constraintEqualToAnchor:
+                cell.contentView.topAnchor constant:12.0],
+            [preview.heightAnchor constraintEqualToConstant:150.0],
+            [caption.leadingAnchor constraintEqualToAnchor:
+                cell.contentView.leadingAnchor constant:16.0],
+            [caption.trailingAnchor constraintEqualToAnchor:
+                cell.contentView.trailingAnchor constant:-16.0],
+            [caption.topAnchor constraintEqualToAnchor:
+                preview.bottomAnchor constant:6.0],
+            [check.trailingAnchor constraintEqualToAnchor:
+                preview.trailingAnchor constant:-6.0],
+            [check.topAnchor constraintEqualToAnchor:
+                preview.topAnchor constant:6.0],
+            [check.widthAnchor constraintEqualToConstant:22.0],
+            [check.heightAnchor constraintEqualToConstant:22.0],
+        ]];
+        return cell;
+    }
+    NSInteger actionRow = hasCustom ? indexPath.row - 1 : indexPath.row;
     UITableViewCell *cell = LCNPCell(tableView, @"LCNPThemeActionCell",
                                      UITableViewCellStyleSubtitle);
     cell.accessoryView = nil;
     cell.accessoryType = UITableViewCellAccessoryNone;
     cell.selectionStyle = UITableViewCellSelectionStyleDefault;
-    if (indexPath.row == 0) {
+    if (actionRow == 0) {
         LCNPConfigureNativeCell(cell,
             LCNPSymbolSquareImage(@"photo.on.rectangle.angled",
                 [UIColor systemPinkColor]),
@@ -6066,6 +6268,12 @@ heightForRowAtIndexPath:(NSIndexPath *)indexPath {
     [[LCNPDesktopManager sharedManager] applyWallpaperOpacity];
 }
 
+- (void)handleRefreshWallpaperBatch {
+    [LCNPSettings refreshWallpaperThemes];
+    [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:0]
+                  withRowAnimation:UITableViewRowAnimationFade];
+}
+
 - (void)handleThemeTap:(UIButton *)sender {
     @try {
         NSArray<NSDictionary *> *themes = [LCNPSettings wallpaperThemes];
@@ -6089,7 +6297,9 @@ heightForRowAtIndexPath:(NSIndexPath *)indexPath {
 didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     if (indexPath.section != 1) return;
-    if (indexPath.row == 0) {
+    NSInteger actionRow = [LCNPSettings hasCustomWallpaper]
+        ? MAX(0, indexPath.row - 1) : indexPath.row;
+    if (actionRow == 0) {
         if (self.photoLoading) return;
         [self showPhotoLoading:@"正在打开相册…"];
         __weak typeof(self) weakSelf = self;
@@ -6108,7 +6318,7 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
         });
         return;
     }
-    if (indexPath.row == 1) {
+    if (actionRow == 1) {
         if (self.photoLoading) return;
         [self showPhotoLoading:@"正在打开文件…"];
         __weak typeof(self) weakSelf = self;
@@ -6149,6 +6359,8 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
         return;
     }
     [LCNPSettings setSelectedWallpaperThemeID:nil];
+    self.customPreviewImage = nil;
+    self.customPreviewDataLength = 0;
     [[LCNPDesktopManager sharedManager] applyModuleSettings];
     [self.tableView reloadData];
 }

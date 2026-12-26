@@ -1225,7 +1225,7 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
     if (self.cardStyle) {
         CGFloat height = CGRectGetHeight(self.bounds);
         // iOS 桌面网格：图标随卡高缩放（手机卡高 92 时
-        // 仍 58，iPad 舒适 64 / 标准 61 / 紧凑 52），
+        // 仍 58，iPad 舒适 64 / 标准 61），
         // 左距 14，垂直居中。
         CGFloat side = LCNPClamp(height - 34.0, 48.0, 64.0);
         return CGRectMake(14.0, (height - side) / 2.0, side, side);
@@ -1319,7 +1319,7 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
         self.nameLabel.font = [UIFont systemFontOfSize:12.0];
         self.nameLabel.textAlignment = NSTextAlignmentCenter;
         // 格又窄又矮塞不下两行标题时改单行省略号截断，
-        // 文字不压下一行图标；紧凑小格走单行，其余格
+        // 文字不压下一行图标；窄矮小格走单行，其余格
         //（舒适/标准/文件夹）格宽格高都够，保持两行。
         BOOL singleLineLabel =
             CGRectGetWidth(self.bounds) < 82.0 &&
@@ -2197,7 +2197,7 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
         NSString *updateText =
             @"更新内容：\n"
             @"• 设置焕新一套统管，原生诸项同源同数。\n"
-            @"• 外观统一打理，深浅背景液态玻璃清透。\n"
+            @"• 外观归于一处，深浅之间液态玻璃清透，内置壁纸随机流转，桌面常有新意。\n"
             @"• 多任务管理添新，切换卡双式任选。\n"
             @"• 进应用过渡添淡入淡出，过渡自然更顺眼。\n"
             @"• Dock 收起四菜单归桌面末席，竖列齿轮暂隐更清爽。\n"
@@ -5295,7 +5295,7 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
     if (rows < 3) {
         rows = 3;
     }
-    NSInteger maximum = (scrollHeight > 760.0 ? 8 : 6) + (factor < 0.9 ? 2 : (factor < 1.0 ? 1 : 0));
+    NSInteger maximum = scrollHeight > 760.0 ? 8 : 6;
     if (rows > maximum) {
         rows = maximum;
     }
@@ -5333,17 +5333,14 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
             // iPad 大屏自适应（竖/横屏同口径）：列数、卡宽、
             // 卡高、间距全按屏宽与密度算，不写死 3 列、不把
             // 多余高度摊成行间大空隙。密度真改变卡片大小：
-            // 舒适卡更高更宽、紧凑一屏多列多行，行间始终留
+            // 舒适卡更高更宽，行间始终留
             // 12pt 以上，图标文字不贴不叠。竖屏至少 3 列。
             NSInteger density = [LCNPSettings desktopLayoutDensity];
             CGFloat margin = LCNPClamp(pageWidth * 0.04, 24.0, 44.0);
-            CGFloat targetCardWidth = density == 1 ? 262.0
-                                    : density == 2 ? 222.0 : 242.0;
-            spacing = density == 1 ? 18.0 : density == 2 ? 12.0 : 15.0;
-            itemHeight = density == 1 ? 104.0
-                       : density == 2 ? 86.0 : 95.0;
-            CGFloat rowGap = density == 1 ? 18.0
-                           : density == 2 ? 12.0 : 15.0;
+            CGFloat targetCardWidth = density == 1 ? 262.0 : 242.0;
+            spacing = density == 1 ? 18.0 : 15.0;
+            itemHeight = density == 1 ? 104.0 : 95.0;
+            CGFloat rowGap = density == 1 ? 18.0 : 15.0;
             columns = (NSInteger)llround(
                 (pageWidth - margin * 2.0 + spacing) /
                 (targetCardWidth + spacing));
@@ -5391,12 +5388,10 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
         if (pitchY < basePitchY) pitchY = basePitchY;
         }
     } else {
-        // 极简图标 iPhone 三档图标定死（大哥定）：舒适
-        // 72（390 宽，边距约 18、间距约 22，四列）不变，
-        // 标准 64（390 宽边距 24、间距约 29，四列），
-        // 紧凑 58 配小间距（390 宽五列、边距 22、间距
-        // 14，行距目标 78 一排标题，多列多行）；横屏
-        // 标准图标 64，紧凑同样 58 小步距多列多行。
+        // 极简图标 iPhone 两档图标定死（大哥定，紧凑
+        // 档已删）：舒适 72（390 宽，边距约 18、间距
+        // 约 22，四列）不变，标准 64（390 宽边距 24、
+        // 间距约 29，四列）；横屏标准图标 64。
         // iPad 仍单独一档。
         // Dock 不动。
         // 格宽=步距（含半个间距），标题/点按区随格走；
@@ -5407,40 +5402,33 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
         BOOL largeScreen = MIN(pageWidth, pageHeight) > 500.0;
         CGFloat largePitchY = 0.0;
         if (largeScreen) {
-            // iPad 大屏自适应（竖/横屏同口径）：列数必须
-            // 按密度错开，不能三档同列数。先按屏宽定标准
-            // 档列数，舒适少一列、紧凑多一列；图标大小
-            // 随密度真变（舒适 80 / 标准 72 / 紧凑 64），
-            // 边距随屏宽与密度，间距由屏宽反算均摊；
-            // 行数按可用高度与目标行距算，余高只小幅
-            // 均摊，不再固定列数、图标挤顶部、下面一大片空。
-            // 744–834 竖屏：舒适 5 列、标准 6 列、紧凑
-            // 7 列（7 列是紧凑档，舒适不能也挤 7 列）；
-            // 1024：7/8/9 列；1180 横屏：8/9/10 列；
-            // 1366 横屏：9/10/11 列。
+            // iPad 大屏自适应（竖/横屏同口径）：列数按
+            // 密度错开。先按屏宽定标准档列数，舒适少一
+            // 列；图标大小随密度真变（舒适 80 / 标准
+            // 72），边距随屏宽与密度，间距由屏宽反算
+            // 均摊；行数按可用高度与目标行距算，余高只
+            // 小幅均摊，不再固定列数、图标挤顶部、下面
+            // 一大片空。744–834 竖屏：舒适 5 列、标准
+            // 6 列；1024：7/8 列；1180 横屏：8/9 列；
+            // 1366 横屏：9/10 列。
             NSInteger density = [LCNPSettings desktopLayoutDensity];
-            iconSide = density == 1 ? 80.0
-                     : density == 2 ? 64.0 : 72.0;
-            CGFloat targetPitchY = density == 1 ? 140.0
-                                 : density == 2 ? 108.0 : 122.0;
+            iconSide = density == 1 ? 80.0 : 72.0;
+            CGFloat targetPitchY = density == 1 ? 140.0 : 122.0;
             edgeMargin = density == 1
                 ? LCNPClamp(pageWidth * 0.055, 34.0, 52.0)
-                : density == 2
-                ? LCNPClamp(pageWidth * 0.035, 24.0, 40.0)
                 : LCNPClamp(pageWidth * 0.04, 26.0, 44.0);
             NSInteger standardColumns = pageWidth < 700.0 ? 5
                                       : pageWidth < 900.0 ? 6
                                       : pageWidth < 1000.0 ? 7
                                       : pageWidth < 1150.0 ? 8
                                       : pageWidth < 1300.0 ? 9 : 10;
-            columns = standardColumns +
-                (density == 1 ? -1 : density == 2 ? 1 : 0);
+            columns = standardColumns + (density == 1 ? -1 : 0);
             columns = MAX(4, MIN(11, columns));
             CGFloat availableHeight = MAX(targetPitchY, pageHeight - 16.0);
             rows = (NSInteger)floor(availableHeight / targetPitchY);
             rows = MAX(1, MIN(12, rows));
             // 格高底线：图标+图文距+两行标题+行间留白，
-            // 紧凑档文字与下一行图标也不叠。
+            // 文字与下一行图标也不叠。
             CGFloat minimumCellHeight = iconSide + 38.0;
             while (rows > 1 &&
                    availableHeight / (CGFloat)rows < minimumCellHeight) {
@@ -5455,20 +5443,10 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
             }
         } else if (landscape) {
             // 手机横屏：舒适保持原自适应（图标约 72）；
-            // 标准图标 64、步距约 90；紧凑图标 58 配小
-            // 间距、步距约 72、行距目标 78，多列多行，
-            // 不把省下的宽度摊成大间距。格高不够时舒适
+            // 标准图标 64、步距约 90。格高不够时舒适
             // 图标随格高收小留标题，不重叠。
             NSInteger density = [LCNPSettings desktopLayoutDensity];
-            if (density == 2) {
-                iconSide = 58.0;
-                edgeMargin = 16.0;
-                columns = (NSInteger)floor((pageWidth - 16.0) / 72.0);
-                columns = MAX(6, MIN(14, columns));
-                rows = (NSInteger)floor(
-                    MAX(0.0, pageHeight - 10.0) / 78.0);
-                rows = MAX(1, MIN(6, rows));
-            } else if (density == 0) {
+            if (density == 0) {
                 iconSide = 64.0;
                 columns = (NSInteger)llround(pageWidth / 90.0);
                 columns = MAX(5, MIN(12, columns));
@@ -5489,33 +5467,7 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
             columns = 4;
             rows = [self rowCountForScrollHeight:pageHeight];
             NSInteger density = [LCNPSettings desktopLayoutDensity];
-            if (density == 2) {
-                // 紧凑图标比标准小 6 配小间距、多列多行：
-                // 390 宽图标 58 五列边距 22 间距 14，430
-                // 宽六列边距 11 间距 12，375 宽图标 55
-                // 五列边距 17 间距 16.5，340 宽图标 50
-                // 五列边距 10 间距 17.5；行数按图标+20 的
-                // 行距目标直算（390 宽 78：图标 58+图文
-                // 距 3+一行标题约 15+行间留白），标题单行。
-                iconSide = pageWidth >= 390.0 ? 58.0
-                         : pageWidth >= 375.0 ? 55.0
-                         : pageWidth >= 340.0 ? 50.0 : 46.0;
-                if (pageWidth >= 420.0) {
-                    columns = 6;
-                    edgeMargin = 11.0;
-                } else {
-                    columns = 5;
-                    edgeMargin = pageWidth >= 402.0 ? 28.0
-                               : pageWidth >= 390.0 ? 22.0
-                               : pageWidth >= 375.0 ? 17.0
-                               : pageWidth >= 360.0 ? 15.0
-                               : 10.0;
-                }
-                rows = (NSInteger)floor(
-                    MAX(0.0, pageHeight - 10.0) /
-                    (iconSide + 20.0));
-                rows = MAX(1, MIN(10, rows));
-            } else if (density == 0) {
+            if (density == 0) {
                 // 标准图标比舒适小 8：390 宽 72→64、375
                 // 宽 69→61、340 宽 64→56、更窄 58→52，
                 // 边距比舒适略宽，间距由屏宽反算（390→
@@ -5532,8 +5484,7 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
         CGFloat iconGap = (pageWidth - edgeMargin * 2.0 -
                            iconSide * (CGFloat)columns) /
                           (CGFloat)(columns - 1);
-        // 间距底线 8：紧凑小间距档（390 宽间距 14）不被
-        // 旧底线 16 反算收小图标；真挤不下才收图标。
+        // 间距底线 8：真挤不下才收图标。
         if (iconGap < 8.0) {
             iconSide = floor((pageWidth - edgeMargin * 2.0 -
                               8.0 * (CGFloat)(columns - 1)) /

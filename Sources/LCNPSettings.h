@@ -38,8 +38,8 @@ typedef NS_ENUM(NSInteger, LCNPDesktopLayoutMode) {
 + (BOOL)cardSmartTintEnabled;
 + (LCNPDesktopLayoutMode)desktopLayoutMode;
 + (NSString *)nameForDesktopLayoutMode:(LCNPDesktopLayoutMode)mode;
-/// 布局密度：0 标准 / 1 舒适 / 2 紧凑。
-/// 未保存过选择时默认舒适（默认极简图标桌面即舒适密度）；已保存的选择不覆盖；已删超紧凑的旧存值 3 读取时迁移到紧凑，其余无效值回落舒适。
+/// 布局密度：0 标准 / 1 舒适（紧凑档已删）。
+/// 未保存过选择时默认舒适（默认极简图标桌面即舒适密度）；已保存的选择不覆盖；已删紧凑/超紧凑的旧存值 2/3 读取时迁移到标准，其余无效值回落舒适。
 + (NSInteger)desktopLayoutDensity;
 + (NSString *)nameForDesktopLayoutDensity:(NSInteger)density;
 + (CGFloat)desktopLayoutDensityFactor;
@@ -72,8 +72,10 @@ typedef NS_ENUM(NSInteger, LCNPDesktopLayoutMode) {
 + (void)setDesktopLayoutMode:(LCNPDesktopLayoutMode)mode;
 + (void)setDesktopLayoutDensity:(NSInteger)density;
 
-/// 内置主题九套（程序绘制，八套风景 + 一套极简渐变）：每项含 id / name / colors(渐变)。
+/// 内置壁纸今日 9 套（27 套池每天随机抽，程序绘制）：每项含 id / scene / name / colors。
 + (NSArray<NSDictionary *> *)wallpaperThemes;
+/// 换一批：真随机重抽 9 套并返回。
++ (NSArray<NSDictionary *> *)refreshWallpaperThemes;
 /// 已选主题 id（没选过或已恢复默认返回 nil）；选择双写 defaults 记住。
 + (nullable NSString *)selectedWallpaperThemeID;
 + (nullable NSString *)selectedWallpaperThemeName;
