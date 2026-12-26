@@ -13,7 +13,123 @@
 #import <PhotosUI/PhotosUI.h>
 #import <ImageIO/ImageIO.h>
 #import <CommonCrypto/CommonDigest.h>
+#import <Security/Security.h>
 #import <sys/stat.h>
+
+// 全局玻璃/圆角风格（外观区）：默认开、通透度 50、圆角标准，
+// 与改前观感一致；存值双写应用组+standard，各文件同口径读取。
+static id LCNPStyleStored(NSString *suffix) {
+    NSString *key=[LCNPDefaultsPrefix stringByAppendingString:suffix];
+    id v=[[LCNPEnv pluginDefaults] objectForKey:key];
+    if (![v isKindOfClass:[NSNumber class]])
+        v=[[NSUserDefaults standardUserDefaults] objectForKey:key];
+    return [v isKindOfClass:[NSNumber class]] ? v : nil;
+}
+static BOOL LCNPStyleGlassEnabled(void){
+    id v=LCNPStyleStored(@"appearance.glassEnabled");
+    return v ? [v boolValue] : YES;
+}
+static CGFloat LCNPStyleTransparency(void){
+    id v=LCNPStyleStored(@"appearance.glassTransparency");
+    return v ? LCNPClamp([v doubleValue],0,100) : 50;
+}
+static CGFloat LCNPStyleCorner(CGFloat r){
+    id v=LCNPStyleStored(@"appearance.cornerStyle");
+    NSInteger s=v?[v integerValue]:1;
+    CGFloat f=(s==0?0.72:(s==2?1.32:1.0));
+    return r*f;
+}
+static CGFloat LCNPStyleFontScale(void){
+    id v=LCNPStyleStored(@"appearance.displaySize");
+    NSInteger s=v?[v integerValue]:1;
+    return s==0?0.9:(s==2?1.1:1.0);
+}
+static NSInteger LCNPStyleNavBarColorIndex(void){
+    id v=LCNPStyleStored(@"appearance.navBarColor");
+    NSInteger i=v?[v integerValue]:0;
+    return (i>=0 && i<=5) ? i : 0;
+}
+static NSString *LCNPStyleNavBarColorName(NSInteger i){
+    return @[@"跟随系统", @"蓝色", @"紫色", @"粉色", @"绿色", @"橙色"][i];
+}
+static UIColor *LCNPStyleNavBarColor(NSInteger i){
+    switch (i) {
+        case 1: return [UIColor systemBlueColor];
+        case 2: return [UIColor systemPurpleColor];
+        case 3: return [UIColor systemPinkColor];
+        case 4: return [UIColor systemGreenColor];
+        case 5: return [UIColor systemOrangeColor];
+        default: return nil;
+    }
+}
+static NSInteger LCNPStyleAnimationSpeedIndex(void){
+    id v=LCNPStyleStored(@"appearance.animationSpeed");
+    NSInteger i=v?[v integerValue]:1;
+    return (i>=0 && i<=2) ? i : 1;
+}
+static CGFloat LCNPStyleAnimationSpeedFactor(void){
+    NSInteger i=LCNPStyleAnimationSpeedIndex();
+    return i==0 ? 0.8 : (i==2 ? 1.25 : 1.0);
+}
+
+// 进应用动画样式：0 原生展开（默认）/ 1 淡入淡出 / 2 关闭。
+// 新键双写应用组+standard；无新键时按旧开关迁移：
+// 原开=原生展开，原关=关闭，旧用户观感不变。
+static NSInteger LCNPLaunchAnimationStyle(void){
+    @try{
+        for(NSUserDefaults *d in @[[LCNPEnv pluginDefaults],
+                                   [NSUserDefaults standardUserDefaults]]){
+            id v=[d objectForKey:@"LCNP.launchAnimation.style"];
+            if([v isKindOfClass:[NSNumber class]]){
+                NSInteger s=[v integerValue];
+                return (s>=0&&s<=2)?s:0;
+            }
+        }
+    }@catch(NSException *e){}
+    return [LCNPSettings launchAnimationEnabled]?0:2;
+}
+
+/// 外观统一管理的即时生效项：导航栏颜色、动画速度。
+/// 动画速度默认标准 1.0，原生动画参数基线不变，只做窗口倍率。
+static void LCNPApplyAppearanceExtras(UINavigationController *navigation) {
+    @try {
+        CGFloat factor = LCNPStyleAnimationSpeedFactor();
+        for (UIWindow *window in
+             [UIApplication sharedApplication].windows) {
+            window.layer.speed = factor;
+        }
+        if (navigation != nil) {
+            navigation.navigationBar.tintColor =
+                LCNPStyleNavBarColor(LCNPStyleNavBarColorIndex());
+        }
+    } @catch (NSException *exception) {}
+}
+static UIVisualEffectView *LCNPStyleGlass(UIVisualEffectView *view){
+    if(!view) return view;
+    @try{
+        CGFloat t=LCNPStyleTransparency();
+        if(!LCNPStyleGlassEnabled() || t<50){
+            CGFloat a=!LCNPStyleGlassEnabled()?0.88:(50-t)/50.0*0.45;
+            UIView *o=[[UIView alloc]initWithFrame:view.contentView.bounds];
+            o.tag=9104; o.userInteractionEnabled=NO;
+            o.backgroundColor=[[UIColor systemBackgroundColor]colorWithAlphaComponent:a];
+            o.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
+            [view.contentView insertSubview:o atIndex:0];
+        } else if(t>50){
+            CGFloat f=1.0-(t-50)/50.0*0.6;
+            CGFloat w=0,al=0;
+            if([view.backgroundColor getWhite:&w alpha:&al])
+                view.backgroundColor=[UIColor colorWithWhite:w alpha:al*f];
+            if(view.layer.borderColor){
+                UIColor *bc=[UIColor colorWithCGColor:view.layer.borderColor];
+                CGFloat bw=0,ba=0;
+                if([bc getWhite:&bw alpha:&ba])
+                    view.layer.borderColor=[UIColor colorWithWhite:bw alpha:ba*f].CGColor;
+            }
+        }
+    }@catch(NSException *e){}
+    return view;
+}
 
 static NSString *const LCNPRepoURLString = @"https://github.com/boshao1996/LC-iOSNative";
 static NSString *const LCNPSanHeYiRepoURLString = @"https://github.com/boshao1996/LC-SanHeYi";
@@ -54,7 +170,7 @@ static void LCNPStabilizeAlertBackground(UIView *view) {
             UIView *overlay = [[UIView alloc] initWithFrame:content.bounds];
             overlay.tag = 9103;
             overlay.backgroundColor = [[UIColor systemBackgroundColor]
-                colorWithAlphaComponent:0.55];
+                colorWithAlphaComponent:MAX(0.55, MIN(0.9, LCNPStyleGlassEnabled() ? 0.55 + (50 - LCNPStyleTransparency()) / 100.0 : 0.88))];
             overlay.autoresizingMask = UIViewAutoresizingFlexibleWidth |
                 UIViewAutoresizingFlexibleHeight;
             overlay.userInteractionEnabled = NO;
@@ -1362,11 +1478,11 @@ static void LCNPConfigureNativeCell(UITableViewCell *cell, UIImage *image,
         configuration.imageProperties.cornerRadius = 6.5;
         configuration.imageToTextPadding = 12.0;
         configuration.text = title;
-        configuration.textProperties.font = [UIFont systemFontOfSize:17.0];
+        configuration.textProperties.font = [UIFont systemFontOfSize:17.0 * LCNPStyleFontScale()];
         configuration.textProperties.color = [UIColor labelColor];
         configuration.secondaryText = subtitle.length > 0 ? subtitle : nil;
         configuration.secondaryTextProperties.font =
-            [UIFont systemFontOfSize:15.0];
+            [UIFont systemFontOfSize:15.0 * LCNPStyleFontScale()];
         configuration.secondaryTextProperties.color =
             [UIColor secondaryLabelColor];
         configuration.secondaryTextProperties.numberOfLines = 2;
@@ -1377,9 +1493,12 @@ static void LCNPConfigureNativeCell(UITableViewCell *cell, UIImage *image,
         // 分组圆角/分隔线仍由系统 insetGrouped 负责，保证可读。
         cell.backgroundColor = [UIColor colorWithDynamicProvider:
             ^UIColor *(UITraitCollection *traits) {
+            if (!LCNPStyleGlassEnabled())
+                return [UIColor systemBackgroundColor];
+            CGFloat f = 1.0 - (LCNPStyleTransparency() - 50) / 100.0;
             return traits.userInterfaceStyle == UIUserInterfaceStyleDark
-                ? [UIColor colorWithWhite:1.0 alpha:0.14]
-                : [UIColor colorWithWhite:1.0 alpha:0.62];
+                ? [UIColor colorWithWhite:1.0 alpha:0.14 * f]
+                : [UIColor colorWithWhite:1.0 alpha:0.62 * f];
         }];
     } @catch (NSException *exception) {
         cell.textLabel.text = title;
@@ -1509,14 +1628,856 @@ didCompleteWithError:(NSError *)error {
 
 #pragma mark - 设置页
 
-@interface LCNPNativeSettingsViewController : UITableViewController
-@end
-
 /// 自定义背景页：风景主题网格 + 相册选图 + 恢复默认。
 @interface LCNPWallpaperThemeViewController : UITableViewController
 @end
 
-@interface LCNPSettingsViewController ()
+/// 外观设置子页：原有外观项统一集中管理（自动深色/浅色、
+/// 自定义背景、布局密度、取色、玻璃圆角、显示大小全移入），
+/// 另补内置壁纸、导航栏颜色、动画速度。
+@interface LCNPAppearanceSettingsViewController : UITableViewController
+@end
+
+/// 原生设置子页：宿主原生项（多任务/杂项/证书/JIT/存储）
+/// 集中放这里，不直接平铺在设置主页。继承设置页复用同一套
+/// 行定义与处理逻辑，数据与宿主同一套，不另建存储。
+@interface LCNPNativeSettingsViewController : LCNPSettingsViewController
+@end
+
+
+#pragma mark - 多任务管理
+
+/// 多任务管理子页：切换卡样式选择、运行中应用列表（单关）、
+/// 一键退出全部。与悬浮球长按关闭全部、竖列红叉、切换卡上滑
+/// 关闭共用同一套运行应用数据与关闭逻辑，不另建状态。
+@interface LCNPMultitaskManageViewController : UITableViewController
+@property (nonatomic, strong) NSArray<LCNPAppModel *> *runningApps;
+@end
+
+@implementation LCNPMultitaskManageViewController
+
+- (instancetype)init {
+    return [super initWithStyle:UITableViewStyleInsetGrouped];
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"多任务管理";
+    [self reloadRunningApps];
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self reloadRunningApps];
+}
+
+- (void)reloadRunningApps {
+    self.runningApps =
+        [[LCNPGuestManager sharedManager] floatingDockRunningApps] ?: @[];
+    [self.tableView reloadData];
+}
+
+- (NSInteger)currentCardStyle {
+    @try {
+        for (NSUserDefaults *defaults in
+             @[[LCNPEnv pluginDefaults],
+               [NSUserDefaults standardUserDefaults]]) {
+            id value = [defaults objectForKey:@"LCNP.switcher.cardStyle"];
+            if ([value isKindOfClass:[NSNumber class]]) {
+                NSInteger style = [value integerValue];
+                return (style >= 0 && style <= 2) ? style : 0;
+            }
+        }
+    } @catch (NSException *exception) {}
+    return 0;
+}
+
+- (NSString *)nameForCardStyle:(NSInteger)style {
+    if (style == 1) return @"平铺展开";
+    if (style == 2) return @"波浪堆叠";
+    return @"原生堆叠";
+}
+
+- (void)setCardStyle:(NSInteger)style {
+    @try {
+        for (NSUserDefaults *defaults in
+             @[[LCNPEnv pluginDefaults],
+               [NSUserDefaults standardUserDefaults]]) {
+            [defaults setInteger:style forKey:@"LCNP.switcher.cardStyle"];
+            [defaults synchronize];
+        }
+    } @catch (NSException *exception) {}
+    [self.tableView reloadData];
+}
+
+// 一行三格开关小卡：后台保活 / Dock / 搜索等宽并排，
+// 每格图标+名称+开/关状态，点按切换；存值键与语义不变，
+// Dock 开关即时生效口径不变。长按后台保活进时长/省电设置。
+- (UITableViewCell *)lcnp_tripleSwitchCell:(UITableViewCell *)cell {
+    cell.contentConfiguration = nil;
+    cell.selectionStyle = UITableViewCellSelectionStyleNone;
+    cell.backgroundColor = [UIColor clearColor];
+    UIView *container = [[UIView alloc] init];
+    container.tag = 9200;
+    container.translatesAutoresizingMaskIntoConstraints = NO;
+    [cell.contentView addSubview:container];
+    [NSLayoutConstraint activateConstraints:@[
+        [container.leadingAnchor constraintEqualToAnchor:
+            cell.contentView.leadingAnchor constant:16.0],
+        [container.trailingAnchor constraintEqualToAnchor:
+            cell.contentView.trailingAnchor constant:-16.0],
+        [container.topAnchor constraintEqualToAnchor:
+            cell.contentView.topAnchor constant:6.0],
+        [container.bottomAnchor constraintEqualToAnchor:
+            cell.contentView.bottomAnchor constant:-6.0],
+    ]];
+    NSArray *items = @[
+        @{@"title": @"后台保活", @"symbol": @"bolt.heart.fill",
+          @"color": [UIColor systemGreenColor],
+          @"on": @([LCNPSettings backgroundKeepAliveEnabled])},
+        @{@"title": @"Dock", @"symbol": @"dock.rectangle",
+          @"color": [UIColor systemTealColor],
+          @"on": @([LCNPSettings dockEnabled])},
+        @{@"title": @"搜索", @"symbol": @"magnifyingglass",
+          @"color": [UIColor systemGrayColor],
+          @"on": @([LCNPSettings searchEnabled])},
+    ];
+    UIControl *previous = nil;
+    for (NSInteger i = 0; i < 3; i++) {
+        NSDictionary *item = items[i];
+        BOOL on = [item[@"on"] boolValue];
+        UIControl *card = [[UIControl alloc] init];
+        card.tag = i;
+        card.translatesAutoresizingMaskIntoConstraints = NO;
+        card.layer.cornerRadius = LCNPStyleCorner(14.0);
+        card.layer.cornerCurve = kCACornerCurveContinuous;
+        card.backgroundColor = on
+            ? [(UIColor *)item[@"color"] colorWithAlphaComponent:0.18]
+            : [UIColor colorWithDynamicProvider:
+                ^UIColor *(UITraitCollection *traits) {
+                return traits.userInterfaceStyle ==
+                        UIUserInterfaceStyleDark
+                    ? [UIColor colorWithWhite:1.0 alpha:0.10]
+                    : [UIColor colorWithWhite:1.0 alpha:0.55];
+            }];
+        card.layer.borderWidth = 0.5;
+        card.layer.borderColor = [[UIColor separatorColor]
+            colorWithAlphaComponent:0.5].CGColor;
+        card.accessibilityLabel = [NSString stringWithFormat:
+            @"%@，%@", item[@"title"], on ? @"已开" : @"已关"];
+        [card addTarget:self action:@selector(handleTripleSwitch:)
+            forControlEvents:UIControlEventTouchUpInside];
+        if (i == 0) {
+            UILongPressGestureRecognizer *longPress =
+                [[UILongPressGestureRecognizer alloc] initWithTarget:self
+                    action:@selector(handleKeepAliveLongPress:)];
+            [card addGestureRecognizer:longPress];
+        }
+        [container addSubview:card];
+        UIImageView *icon = [[UIImageView alloc] initWithImage:
+            LCNPSymbolSquareImage(item[@"symbol"], item[@"color"])];
+        icon.translatesAutoresizingMaskIntoConstraints = NO;
+        icon.alpha = on ? 1.0 : 0.45;
+        [card addSubview:icon];
+        UILabel *name = [[UILabel alloc] init];
+        name.text = item[@"title"];
+        name.font = [UIFont systemFontOfSize:
+            14.0 * LCNPStyleFontScale()
+            weight:UIFontWeightMedium];
+        name.textColor = [UIColor labelColor];
+        name.textAlignment = NSTextAlignmentCenter;
+        name.adjustsFontSizeToFitWidth = YES;
+        name.minimumScaleFactor = 0.8;
+        name.translatesAutoresizingMaskIntoConstraints = NO;
+        [card addSubview:name];
+        UILabel *state = [[UILabel alloc] init];
+        state.text = on ? @"开" : @"关";
+        state.font = [UIFont systemFontOfSize:
+            12.0 * LCNPStyleFontScale()
+            weight:UIFontWeightSemibold];
+        state.textColor = on ? (UIColor *)item[@"color"]
+                             : [UIColor secondaryLabelColor];
+        state.textAlignment = NSTextAlignmentCenter;
+        state.translatesAutoresizingMaskIntoConstraints = NO;
+        [card addSubview:state];
+        [NSLayoutConstraint activateConstraints:@[
+            [card.topAnchor constraintEqualToAnchor:
+                container.topAnchor],
+            [card.bottomAnchor constraintEqualToAnchor:
+                container.bottomAnchor],
+            [icon.topAnchor constraintEqualToAnchor:
+                card.topAnchor constant:10.0],
+            [icon.centerXAnchor constraintEqualToAnchor:
+                card.centerXAnchor],
+            [icon.widthAnchor constraintEqualToConstant:29.0],
+            [icon.heightAnchor constraintEqualToConstant:29.0],
+            [name.topAnchor constraintEqualToAnchor:
+                icon.bottomAnchor constant:5.0],
+            [name.leadingAnchor constraintEqualToAnchor:
+                card.leadingAnchor constant:4.0],
+            [name.trailingAnchor constraintEqualToAnchor:
+                card.trailingAnchor constant:-4.0],
+            [state.topAnchor constraintEqualToAnchor:
+                name.bottomAnchor constant:1.0],
+            [state.centerXAnchor constraintEqualToAnchor:
+                card.centerXAnchor],
+        ]];
+        if (previous == nil) {
+            [card.leadingAnchor constraintEqualToAnchor:
+                container.leadingAnchor].active = YES;
+        } else {
+            [card.leadingAnchor constraintEqualToAnchor:
+                previous.trailingAnchor constant:10.0].active = YES;
+            [card.widthAnchor constraintEqualToAnchor:
+                previous.widthAnchor].active = YES;
+        }
+        if (i == 2) {
+            [card.trailingAnchor constraintEqualToAnchor:
+                container.trailingAnchor].active = YES;
+        }
+        previous = card;
+    }
+    return cell;
+}
+
+- (void)handleTripleSwitch:(UIControl *)sender {
+    @try {
+        if (sender.tag == 0) {
+            [LCNPSettings setBackgroundKeepAliveEnabled:
+                ![LCNPSettings backgroundKeepAliveEnabled]];
+        } else if (sender.tag == 1) {
+            [LCNPSettings setDockEnabled:
+                ![LCNPSettings dockEnabled]];
+        } else {
+            [LCNPSettings setSearchEnabled:
+                ![LCNPSettings searchEnabled]];
+        }
+        // 即时生效：Dock/搜索马上刷新，口径与旧开关行一致。
+        [[LCNPDesktopManager sharedManager] applyModuleSettings];
+        [self.tableView reloadRowsAtIndexPaths:
+            @[[NSIndexPath indexPathForRow:2 inSection:0]]
+            withRowAnimation:UITableViewRowAnimationNone];
+    } @catch (NSException *exception) {}
+}
+
+- (void)handleKeepAliveLongPress:
+    (UILongPressGestureRecognizer *)gesture {
+    if (gesture.state != UIGestureRecognizerStateBegan) return;
+    LCNPKeepAliveSettingsViewController *keepAlive =
+        [[LCNPKeepAliveSettingsViewController alloc] init];
+    [self.navigationController pushViewController:keepAlive
+                                         animated:YES];
+}
+
+- (CGFloat)tableView:(UITableView *)tableView
+heightForRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (!self.lcnp_nativeSubpage && indexPath.section == 0 &&
+        indexPath.row == 2) {
+        return 96.0 * LCNPStyleFontScale();
+    }
+    return UITableViewAutomaticDimension;
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
+    return 3;
+}
+
+- (NSString *)tableView:(UITableView *)tableView
+titleForHeaderInSection:(NSInteger)section {
+    if (section == 0) return @"切换卡样式";
+    if (section == 1) return @"运行中应用";
+    return nil;
+}
+
+- (NSString *)tableView:(UITableView *)tableView
+titleForFooterInSection:(NSInteger)section {
+    if (section == 0) {
+        return @"双击悬浮球打开切换卡时生效，三套点卡展开、上滑关闭一致。";
+    }
+    if (section == 1 && self.runningApps.count == 0) {
+        return @"没有运行中的应用。";
+    }
+    return nil;
+}
+
+- (NSInteger)tableView:(UITableView *)tableView
+ numberOfRowsInSection:(NSInteger)section {
+    if (section == 0) return 1;
+    if (section == 1) return MAX(1, (NSInteger)self.runningApps.count);
+    return 1;
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView
+         cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    UITableViewCell *cell = LCNPCell(tableView, @"LCNPMultitaskCell",
+                                     UITableViewCellStyleSubtitle);
+    cell.accessoryView = nil;
+    cell.accessoryType = UITableViewCellAccessoryNone;
+    cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+    [[cell.contentView viewWithTag:9200] removeFromSuperview];
+    if (indexPath.section == 0) {
+        LCNPConfigureNativeCell(cell,
+            LCNPSymbolSquareImage(@"rectangle.stack.fill",
+                [UIColor systemIndigoColor]),
+            @"切换卡样式", [self nameForCardStyle:[self currentCardStyle]]);
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        return cell;
+    }
+    if (indexPath.section == 1) {
+        if (self.runningApps.count == 0) {
+            LCNPConfigureNativeCell(cell,
+                LCNPSymbolSquareImage(@"moon.zzz.fill",
+                    [UIColor systemGrayColor]),
+                @"暂无运行中的应用", nil);
+            cell.selectionStyle = UITableViewCellSelectionStyleNone;
+            return cell;
+        }
+        LCNPAppModel *app = self.runningApps[indexPath.row];
+        UIImage *icon = [app cachedIconImage] ?: [app iconImage]
+            ?: [app placeholderIconImage];
+        LCNPConfigureNativeCell(cell, icon,
+            app.effectiveDisplayName ?: @"应用", @"运行中");
+        UIButton *closeButton = [UIButton buttonWithType:UIButtonTypeSystem];
+        UIImageSymbolConfiguration *config = [UIImageSymbolConfiguration
+            configurationWithPointSize:20.0
+                                weight:UIImageSymbolWeightRegular];
+        [closeButton setImage:
+            [UIImage systemImageNamed:@"xmark.circle.fill"
+                    withConfiguration:config]
+                     forState:UIControlStateNormal];
+        closeButton.tintColor = [UIColor systemRedColor];
+        closeButton.frame = CGRectMake(0, 0, 36.0, 36.0);
+        closeButton.tag = indexPath.row;
+        closeButton.accessibilityLabel = [NSString stringWithFormat:
+            @"关闭%@", app.effectiveDisplayName ?: @"应用"];
+        [closeButton addTarget:self action:@selector(handleCloseApp:)
+              forControlEvents:UIControlEventTouchUpInside];
+        cell.accessoryView = closeButton;
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        return cell;
+    }
+    LCNPConfigureNativeCell(cell,
+        LCNPSymbolSquareImage(@"xmark.circle.fill",
+            [UIColor systemRedColor]),
+        @"一键退出全部", @"关闭全部运行中的应用并回桌面");
+    if (self.runningApps.count == 0) {
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+    }
+    return cell;
+}
+
+- (void)handleCloseApp:(UIButton *)sender {
+    if (sender.tag < 0 ||
+        sender.tag >= (NSInteger)self.runningApps.count) {
+        return;
+    }
+    LCNPAppModel *app = self.runningApps[sender.tag];
+    __weak typeof(self) weakSelf = self;
+    [[LCNPGuestManager sharedManager] closeFloatingDockApp:app
+        completion:^{
+            [weakSelf reloadRunningApps];
+        }];
+}
+
+- (void)tableView:(UITableView *)tableView
+didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    if (indexPath.section == 0) {
+        UIAlertController *sheet = [UIAlertController
+            alertControllerWithTitle:@"切换卡样式" message:nil
+                      preferredStyle:UIAlertControllerStyleActionSheet];
+        __weak typeof(self) weakSelf = self;
+        for (NSNumber *value in @[@0, @1, @2]) {
+            NSInteger style = value.integerValue;
+            NSString *title = [self nameForCardStyle:style];
+            if ([self currentCardStyle] == style) {
+                title = [@"✓ " stringByAppendingString:title];
+            }
+            [sheet addAction:[UIAlertAction actionWithTitle:title
+                style:UIAlertActionStyleDefault
+                handler:^(UIAlertAction *action) {
+                    [weakSelf setCardStyle:style];
+                }]];
+        }
+        [sheet addAction:[UIAlertAction actionWithTitle:@"取消"
+            style:UIAlertActionStyleCancel handler:nil]];
+        sheet.popoverPresentationController.sourceView = tableView;
+        sheet.popoverPresentationController.sourceRect =
+            [tableView rectForRowAtIndexPath:indexPath];
+        [self presentViewController:sheet animated:YES completion:nil];
+        return;
+    }
+    if (indexPath.section == 2 && self.runningApps.count > 0) {
+        UIAlertController *alert = [UIAlertController
+            alertControllerWithTitle:@"一键退出全部"
+                message:@"关闭全部运行中的应用并回桌面？"
+                preferredStyle:UIAlertControllerStyleAlert];
+        __weak typeof(self) weakSelf = self;
+        [alert addAction:[UIAlertAction actionWithTitle:@"取消"
+            style:UIAlertActionStyleCancel handler:nil]];
+        [alert addAction:[UIAlertAction actionWithTitle:@"退出全部"
+            style:UIAlertActionStyleDestructive
+            handler:^(UIAlertAction *action) {
+                [[LCNPGuestManager sharedManager]
+                    closeAllGuestsAndReturnDesktop];
+                [weakSelf reloadRunningApps];
+            }]];
+        [self presentViewController:alert animated:YES completion:nil];
+    }
+}
+
+@end
+
+
+#pragma mark - 外观设置（统一管理）
+
+@implementation LCNPAppearanceSettingsViewController
+
+- (instancetype)init {
+    return [super initWithStyle:UITableViewStyleInsetGrouped];
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    LCNPApplyNativeTableStyle(self, @"外观设置", nil);
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    LCNPApplyAppearanceExtras(self.navigationController);
+    [self.tableView reloadData];
+}
+
+- (void)writeStyleValue:(id)value suffix:(NSString *)suffix {
+    NSString *key = [LCNPDefaultsPrefix stringByAppendingString:suffix];
+    for (NSUserDefaults *defaults in
+         @[[LCNPEnv pluginDefaults],
+           [NSUserDefaults standardUserDefaults]]) {
+        [defaults setObject:value forKey:key];
+        [defaults synchronize];
+    }
+    [[LCNPDesktopManager sharedManager] applyModuleSettings];
+    LCNPApplyAppearanceExtras(self.navigationController);
+}
+
+- (NSUserDefaults *)groupDefaults {
+    @try {
+        NSString *groupID = LCNPStringFromObject(
+            LCNPCallObjectClassMethod(@"LCSharedUtils", @"appGroupID"));
+        if (groupID.length > 0) {
+            NSUserDefaults *group = [[NSUserDefaults alloc]
+                initWithSuiteName:groupID];
+            if (group != nil) return group;
+        }
+    } @catch (NSException *exception) {}
+    return [NSUserDefaults standardUserDefaults];
+}
+
+- (BOOL)groupBoolForKey:(NSString *)key defaultValue:(BOOL)def {
+    id value = [[self groupDefaults] objectForKey:key];
+    return [value isKindOfClass:[NSNumber class]]
+        ? [value boolValue] : def;
+}
+
+- (void)handleGroupToggle:(UISwitch *)sender {
+    // tag 0 动态颜色 dynamicColors / 1 深色模式图标 darkModeIcon，
+    // 与宿主原生设置同一套 group 键，不另建存储。
+    NSString *key = sender.tag == 0 ? @"dynamicColors" : @"darkModeIcon";
+    NSUserDefaults *group = [self groupDefaults];
+    [group setBool:sender.isOn forKey:key];
+    [group synchronize];
+    [[LCNPDesktopManager sharedManager] applyModuleSettings];
+}
+
+- (void)handleCardSmartTintSwitch:(UISwitch *)sender {
+    [LCNPSettings setCardSmartTintEnabled:sender.isOn];
+    [[LCNPDesktopManager sharedManager] applyModuleSettings];
+}
+
+- (void)handleGlassSwitch:(UISwitch *)sender {
+    [self writeStyleValue:@(sender.isOn)
+                   suffix:@"appearance.glassEnabled"];
+    [self.tableView reloadData];
+}
+
+- (void)handleGlassTransparency:(UISlider *)sender {
+    [self writeStyleValue:@(sender.value)
+                   suffix:@"appearance.glassTransparency"];
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
+    return 5;
+}
+
+- (NSString *)tableView:(UITableView *)tableView
+titleForHeaderInSection:(NSInteger)section {
+    if (section == 0) return @"主题与深浅";
+    if (section == 1) return @"壁纸与背景";
+    if (section == 2) return @"桌面排布";
+    if (section == 3) return @"玻璃与圆角";
+    return @"显示与动画";
+}
+
+- (NSString *)tableView:(UITableView *)tableView
+titleForFooterInSection:(NSInteger)section {
+    if (section == 0) {
+        return @"主题色由动态颜色与卡片智能取色统一管理，"
+               @"App 横幅的颜色随图标动态变化。";
+    }
+    if (section == 1) {
+        return @"内置壁纸为程序绘制的风景主题，也可从相册选图作自定义背景。";
+    }
+    if (section == 4) {
+        return @"动画速度默认标准，与原生一致；调快调慢只改倍率。";
+    }
+    return nil;
+}
+
+- (NSInteger)tableView:(UITableView *)tableView
+ numberOfRowsInSection:(NSInteger)section {
+    if (section == 0) return 4;
+    if (section == 1) return 3;
+    if (section == 2) return 2;
+    if (section == 3) return 3;
+    return 3;
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView
+         cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    UITableViewCell *cell = LCNPCell(tableView, @"LCNPAppearanceCell",
+                                     UITableViewCellStyleSubtitle);
+    cell.accessoryView = nil;
+    cell.accessoryType = UITableViewCellAccessoryNone;
+    cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+    NSInteger section = indexPath.section;
+    NSInteger row = indexPath.row;
+    if (section == 0 && row == 0) {
+        LCNPConfigureNativeCell(cell,
+            LCNPSymbolSquareImage(@"moon.stars.fill",
+                [UIColor systemIndigoColor]),
+            @"日夜间模式",
+            LCNPAppearanceModeName(LCNPAppearanceModeCurrent()));
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    } else if (section == 0 && (row == 1 || row == 2)) {
+        BOOL dynamic = row == 1;
+        LCNPConfigureNativeCell(cell,
+            LCNPSymbolSquareImage(dynamic ? @"paintpalette.fill"
+                                          : @"moon.fill",
+                dynamic ? [UIColor systemPinkColor]
+                        : [UIColor systemIndigoColor]),
+            dynamic ? @"动态颜色" : @"深色模式图标",
+            dynamic ? @"横幅与界面随图标主色变化" : @"iOS 18 起生效");
+        UISwitch *toggle = [[UISwitch alloc] init];
+        toggle.tag = dynamic ? 0 : 1;
+        toggle.on = [self groupBoolForKey:
+                        dynamic ? @"dynamicColors" : @"darkModeIcon"
+                             defaultValue:dynamic];
+        [toggle addTarget:self action:@selector(handleGroupToggle:)
+            forControlEvents:UIControlEventValueChanged];
+        cell.accessoryView = toggle;
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+    } else if (section == 0 && row == 3) {
+        LCNPConfigureNativeCell(cell,
+            LCNPSymbolSquareImage(@"paintpalette.fill",
+                [UIColor systemPurpleColor]),
+            @"卡片智能取色",
+            @"网格卡片按应用图标主色染色，极简图标桌面不受影响");
+        UISwitch *toggle = [[UISwitch alloc] init];
+        toggle.on = [LCNPSettings cardSmartTintEnabled];
+        [toggle addTarget:self
+                   action:@selector(handleCardSmartTintSwitch:)
+            forControlEvents:UIControlEventValueChanged];
+        cell.accessoryView = toggle;
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+    } else if (section == 1 && row == 0) {
+        NSString *themeName = [LCNPSettings selectedWallpaperThemeName];
+        LCNPConfigureNativeCell(cell,
+            LCNPSymbolSquareImage(@"photo.on.rectangle.angled",
+                [UIColor systemTealColor]),
+            @"内置壁纸",
+            themeName.length > 0
+                ? [NSString stringWithFormat:@"当前 · %@", themeName]
+                : @"风景主题预设，点按选择");
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    } else if (section == 1 && row == 1) {
+        NSString *themeName = [LCNPSettings selectedWallpaperThemeName];
+        LCNPConfigureNativeCell(cell,
+            LCNPSymbolSquareImage(@"photo.fill",
+                [UIColor systemPinkColor]),
+            @"自定义背景",
+            [LCNPSettings hasCustomWallpaper]
+                ? @"已设置图片，点按更换主题或图片"
+                : (themeName.length > 0
+                    ? [NSString stringWithFormat:@"主题 · %@", themeName]
+                    : @"选风景主题，或从相册选择图片"));
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    } else if (section == 1 && row == 2) {
+        LCNPConfigureNativeCell(cell,
+            LCNPSymbolSquareImage(@"arrow.counterclockwise",
+                [UIColor systemGrayColor]),
+            @"恢复默认背景", @"清除自定义图片与主题");
+        if (![LCNPSettings hasCustomWallpaper] &&
+            [LCNPSettings selectedWallpaperThemeID].length == 0) {
+            cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        }
+    } else if (section == 2 && row == 0) {
+        LCNPConfigureNativeCell(cell,
+            LCNPSymbolSquareImage(@"square.grid.2x2.fill",
+                [UIColor systemBlueColor]),
+            @"桌面布局",
+            [LCNPSettings nameForDesktopLayoutMode:
+                [LCNPSettings desktopLayoutMode]]);
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    } else if (section == 2 && row == 1) {
+        LCNPConfigureNativeCell(cell,
+            LCNPSymbolSquareImage(@"rectangle.grid.1x2.fill",
+                [UIColor systemIndigoColor]),
+            @"布局密度",
+            [LCNPSettings nameForDesktopLayoutDensity:
+                [LCNPSettings desktopLayoutDensity]]);
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    } else if (section == 3 && row == 0) {
+        LCNPConfigureNativeCell(cell,
+            LCNPSymbolSquareImage(@"sparkles",
+                [UIColor systemCyanColor]),
+            @"全局玻璃", @"Dock、文件夹、弹窗等玻璃面统一风格");
+        UISwitch *toggle = [[UISwitch alloc] init];
+        toggle.on = LCNPStyleGlassEnabled();
+        [toggle addTarget:self action:@selector(handleGlassSwitch:)
+            forControlEvents:UIControlEventValueChanged];
+        cell.accessoryView = toggle;
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+    } else if (section == 3 && row == 1) {
+        LCNPConfigureNativeCell(cell,
+            LCNPSymbolSquareImage(@"slider.horizontal.3",
+                [UIColor systemTealColor]),
+            @"玻璃通透度", @"左实右透，默认居中；弹窗文字保底可读");
+        UISlider *slider = [[UISlider alloc]
+            initWithFrame:CGRectMake(0, 0, 140, 32)];
+        slider.minimumValue = 0; slider.maximumValue = 100;
+        slider.value = LCNPStyleTransparency();
+        slider.enabled = LCNPStyleGlassEnabled();
+        [slider addTarget:self
+                   action:@selector(handleGlassTransparency:)
+            forControlEvents:UIControlEventValueChanged];
+        cell.accessoryView = slider;
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+    } else if (section == 3 && row == 2) {
+        id value = LCNPStyleStored(@"appearance.cornerStyle");
+        NSInteger style = value ? [value integerValue] : 1;
+        LCNPConfigureNativeCell(cell,
+            LCNPSymbolSquareImage(@"rectangle.roundedtop.fill",
+                [UIColor systemBlueColor]),
+            @"圆角风格",
+            style == 0 ? @"小圆角"
+                       : (style == 2 ? @"大圆角" : @"标准圆角"));
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    } else if (section == 4 && row == 0) {
+        id value = LCNPStyleStored(@"appearance.displaySize");
+        NSInteger size = value ? [value integerValue] : 1;
+        LCNPConfigureNativeCell(cell,
+            LCNPSymbolSquareImage(@"textformat.size",
+                [UIColor systemOrangeColor]),
+            @"显示大小",
+            size == 0 ? @"小" : (size == 2 ? @"大" : @"标准"));
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    } else if (section == 4 && row == 1) {
+        LCNPConfigureNativeCell(cell,
+            LCNPSymbolSquareImage(@"menubar.rectangle",
+                [UIColor systemBlueColor]),
+            @"导航栏颜色",
+            LCNPStyleNavBarColorName(LCNPStyleNavBarColorIndex()));
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    } else {
+        NSInteger speed = LCNPStyleAnimationSpeedIndex();
+        LCNPConfigureNativeCell(cell,
+            LCNPSymbolSquareImage(@"gauge.with.needle.fill",
+                [UIColor systemPurpleColor]),
+            @"动画速度",
+            speed == 0 ? @"舒缓" : (speed == 2 ? @"快速" : @"标准"));
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    }
+    return cell;
+}
+
+- (void)presentChoiceSheetTitle:(NSString *)title
+                        message:(NSString *)message
+                          names:(NSArray<NSString *> *)names
+                        current:(NSInteger)current
+                      indexPath:(NSIndexPath *)indexPath
+                         handler:(void (^)(NSInteger))handler {
+    UIAlertController *sheet = [UIAlertController
+        alertControllerWithTitle:title message:message
+                  preferredStyle:UIAlertControllerStyleActionSheet];
+    for (NSInteger i = 0; i < (NSInteger)names.count; i++) {
+        NSString *name = names[i];
+        if (current == i) name = [@"✓ " stringByAppendingString:name];
+        [sheet addAction:[UIAlertAction actionWithTitle:name
+            style:UIAlertActionStyleDefault
+            handler:^(UIAlertAction *action) { handler(i); }]];
+    }
+    [sheet addAction:[UIAlertAction actionWithTitle:@"取消"
+        style:UIAlertActionStyleCancel handler:nil]];
+    sheet.popoverPresentationController.sourceView = self.tableView;
+    sheet.popoverPresentationController.sourceRect =
+        [self.tableView rectForRowAtIndexPath:indexPath];
+    [self presentViewController:sheet animated:YES completion:nil];
+}
+
+- (void)tableView:(UITableView *)tableView
+didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    @try {
+        NSInteger section = indexPath.section;
+        NSInteger row = indexPath.row;
+        __weak typeof(self) weakSelf = self;
+        if (section == 0 && row == 0) {
+            NSMutableArray<NSString *> *names = [NSMutableArray array];
+            NSArray<NSNumber *> *modes = @[@(LCNPAppearanceModeSystem),
+                                           @(LCNPAppearanceModeLight),
+                                           @(LCNPAppearanceModeDark)];
+            NSInteger current = 0;
+            for (NSInteger i = 0; i < (NSInteger)modes.count; i++) {
+                LCNPAppearanceMode mode =
+                    (LCNPAppearanceMode)modes[i].integerValue;
+                [names addObject:LCNPAppearanceModeName(mode)];
+                if (LCNPAppearanceModeCurrent() == mode) current = i;
+            }
+            [self presentChoiceSheetTitle:@"日夜间模式"
+                message:@"只作用于插件桌面与界面，不改应用本身"
+                  names:names current:current indexPath:indexPath
+                handler:^(NSInteger i) {
+                    LCNPSetAppearanceMode(
+                        (LCNPAppearanceMode)modes[i].integerValue);
+                    [[LCNPDesktopManager sharedManager]
+                        applyModuleSettings];
+                    [weakSelf.tableView reloadData];
+                }];
+            return;
+        }
+        if (section == 1 && (row == 0 || row == 1)) {
+            LCNPWallpaperThemeViewController *themes =
+                [[LCNPWallpaperThemeViewController alloc] init];
+            [self.navigationController pushViewController:themes
+                                                 animated:YES];
+            return;
+        }
+        if (section == 1 && row == 2) {
+            if (![LCNPSettings hasCustomWallpaper] &&
+                [LCNPSettings selectedWallpaperThemeID].length == 0) {
+                return;
+            }
+            if ([LCNPSettings setCustomWallpaperData:nil]) {
+                [LCNPSettings setSelectedWallpaperThemeID:nil];
+                [[LCNPDesktopManager sharedManager] applyModuleSettings];
+                [self.tableView reloadData];
+            } else {
+                LCNPShowAlert(self, @"恢复失败",
+                              @"清除自定义背景失败，请重试。");
+            }
+            return;
+        }
+        if (section == 2 && row == 0) {
+            NSArray<NSNumber *> *modes =
+                @[@(LCNPDesktopLayoutModeSanHeYiGrid),
+                  @(LCNPDesktopLayoutModeNative)];
+            NSMutableArray<NSString *> *names = [NSMutableArray array];
+            NSInteger current = 0;
+            for (NSInteger i = 0; i < (NSInteger)modes.count; i++) {
+                LCNPDesktopLayoutMode mode =
+                    (LCNPDesktopLayoutMode)modes[i].integerValue;
+                [names addObject:
+                    [LCNPSettings nameForDesktopLayoutMode:mode]];
+                if ([LCNPSettings desktopLayoutMode] == mode) {
+                    current = i;
+                }
+            }
+            [self presentChoiceSheetTitle:@"桌面布局" message:nil
+                names:names current:current indexPath:indexPath
+                handler:^(NSInteger i) {
+                    [LCNPSettings setDesktopLayoutMode:
+                        (LCNPDesktopLayoutMode)modes[i].integerValue];
+                    [[LCNPDesktopManager sharedManager]
+                        applyModuleSettings];
+                    [weakSelf.tableView reloadData];
+                }];
+            return;
+        }
+        if (section == 2 && row == 1) {
+            NSArray<NSNumber *> *values = @[@1, @0, @2];
+            NSMutableArray<NSString *> *names = [NSMutableArray array];
+            NSInteger current = 0;
+            for (NSInteger i = 0; i < (NSInteger)values.count; i++) {
+                [names addObject:[LCNPSettings
+                    nameForDesktopLayoutDensity:values[i].integerValue]];
+                if ([LCNPSettings desktopLayoutDensity] ==
+                    values[i].integerValue) {
+                    current = i;
+                }
+            }
+            [self presentChoiceSheetTitle:@"布局密度"
+                message:@"紧凑档一屏放更多，桌面下方空位会被利用起来"
+                  names:names current:current indexPath:indexPath
+                handler:^(NSInteger i) {
+                    [LCNPSettings setDesktopLayoutDensity:
+                        values[i].integerValue];
+                    [[LCNPDesktopManager sharedManager]
+                        applyModuleSettings];
+                    [weakSelf.tableView reloadData];
+                }];
+            return;
+        }
+        if ((section == 3 && row == 2) ||
+            (section == 4 && row == 0) ||
+            (section == 4 && row == 2)) {
+            BOOL corner = section == 3;
+            BOOL speed = section == 4 && row == 2;
+            NSString *suffix = corner ? @"appearance.cornerStyle"
+                : (speed ? @"appearance.animationSpeed"
+                         : @"appearance.displaySize");
+            id stored = LCNPStyleStored(suffix);
+            NSInteger current = stored ? [stored integerValue] : 1;
+            [self presentChoiceSheetTitle:
+                    corner ? @"圆角风格"
+                           : (speed ? @"动画速度" : @"显示大小")
+                message:corner ? @"Dock、文件夹、卡片、弹窗圆角"
+                    : (speed ? @"默认标准与原生一致，只改倍率"
+                             : @"插件界面字体与元素大小，不影响应用内部")
+                  names:corner ? @[@"小圆角", @"标准圆角", @"大圆角"]
+                    : (speed ? @[@"舒缓", @"标准", @"快速"]
+                             : @[@"小", @"标准", @"大"])
+                current:current indexPath:indexPath
+                handler:^(NSInteger i) {
+                    [weakSelf writeStyleValue:@(i) suffix:suffix];
+                    [weakSelf.tableView reloadData];
+                }];
+            return;
+        }
+        if (section == 4 && row == 1) {
+            NSMutableArray<NSString *> *names = [NSMutableArray array];
+            for (NSInteger i = 0; i <= 5; i++) {
+                [names addObject:LCNPStyleNavBarColorName(i)];
+            }
+            [self presentChoiceSheetTitle:@"导航栏颜色"
+                message:@"设置等插件页面的导航栏按钮颜色"
+                  names:names current:LCNPStyleNavBarColorIndex()
+                indexPath:indexPath
+                handler:^(NSInteger i) {
+                    [weakSelf writeStyleValue:@(i)
+                                       suffix:@"appearance.navBarColor"];
+                    [weakSelf.tableView reloadData];
+                }];
+            return;
+        }
+    } @catch (NSException *exception) {
+        LCNPShowAlert(self, @"操作失败", @"刚才的操作没完成，请重试。");
+    }
+}
+
+@end
+
+
+@interface LCNPSettingsViewController () <UIDocumentPickerDelegate>
 @property (nonatomic, assign) BOOL checkingUpdate;
 @property (nonatomic, assign) BOOL installingUpdate;
 @property (nonatomic, strong) NSDictionary *latestUpdateInfo;
@@ -1528,6 +2489,31 @@ didCompleteWithError:(NSError *)error {
 /// 自动检测发现新版但桌面正被更新内容弹窗等占用时，待弹窗标记。
 @property (nonatomic, assign) BOOL pendingAutoUpdateAlert;
 @property (nonatomic, assign) NSUInteger pendingAutoUpdateAlertAttempts;
+/// YES 时本页是「原生设置」子页（原生项集中承载），
+/// NO 时是设置主页（只放插件自己的项 + 原生设置入口）。
+@property (nonatomic, assign) BOOL lcnp_nativeSubpage;
+/// 「存储」区清除缓存行状态（原生设置子页）。
+@property (nonatomic, copy) NSString *cacheDetailText;
+@property (nonatomic, assign) BOOL cacheBusy;
+/// 证书区状态文案（读宿主同一份证书数据，后台解析到期时间）。
+@property (nonatomic, copy) NSString *certificateDetailText;
+@property (nonatomic, assign) BOOL certificateImported;
+- (NSArray<NSDictionary *> *)nativeSections;
+- (NSIndexPath *)lcnp_mappedIndexPath:(NSIndexPath *)indexPath;
+- (void)refreshCacheSize;
+- (void)confirmClearCache;
+- (void)refreshCertificateStatus;
+- (void)beginCertificateImport;
+- (void)confirmRemoveCertificate;
+- (NSUserDefaults *)lcnp_appGroupDefaults;
+- (NSString *)lcnp_jitEnablerName:(NSInteger)type;
+- (void)chooseJITEnabler;
+- (void)editJITTextForKey:(NSString *)key title:(NSString *)title;
+- (void)confirmCleanKeychain;
+- (void)copyAppGroupPath;
+- (UITableViewCell *)lcnp_nativeCellForTableView:(UITableView *)tableView
+                                   nativeSection:(NSInteger)nativeSection
+                                             row:(NSInteger)row;
 - (NSArray<NSString *> *)updateRows;
 - (BOOL)autoCheckUpdateEnabled;
 - (NSString *)skippedUpdateVersion;
@@ -1546,7 +2532,11 @@ didCompleteWithError:(NSError *)error {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    LCNPApplyNativeTableStyle(self, @"设置", @"LC原生插件");
+    if (self.lcnp_nativeSubpage) {
+        LCNPApplyNativeTableStyle(self, @"高级设置", nil);
+    } else {
+        LCNPApplyNativeTableStyle(self, @"设置", @"LC原生插件");
+    }
     [self lcnp_installEdgeSwipeBackWithTarget:self
                                        action:@selector(handleBackToDesktop)];
     UIBarButtonItem *back = [[UIBarButtonItem alloc]
@@ -1554,11 +2544,18 @@ didCompleteWithError:(NSError *)error {
                target:self action:@selector(handleBackToDesktop)];
     back.image = [UIImage systemImageNamed:@"chevron.backward"];
 
-    self.navigationItem.leftBarButtonItem = back;
+    // 原生设置子页用系统返回按钮回设置主页，不挂「桌面」按钮。
+    self.navigationItem.leftBarButtonItem =
+        self.lcnp_nativeSubpage ? nil : back;
     // 自动检查更新改到桌面默认打开时触发（见
     // lcnp_autoCheckPluginUpdateFromViewController:），
     // 打开设置不再触发；手动检查始终可用。
-    [self refreshPreviousUpdateInfo];
+    if (!self.lcnp_nativeSubpage) [self refreshPreviousUpdateInfo];
+    // 存储区清除缓存行：进原生设置子页即后台统计可清大小。
+    [self refreshCacheSize];
+    // 证书区：进原生设置子页即读宿主证书状态与到期时间。
+    [self refreshCertificateStatus];
+    LCNPApplyAppearanceExtras(self.navigationController);
 }
 
 - (void)handleBackToDesktop {
@@ -1567,6 +2564,10 @@ didCompleteWithError:(NSError *)error {
 
 - (void)lcnp_refreshPage {
     [self.tableView reloadData];
+    // 页面复用时存储区可清大小也跟着刷新。
+    if (!self.cacheBusy) [self refreshCacheSize];
+    [self refreshCertificateStatus];
+    LCNPApplyAppearanceExtras(self.navigationController);
 }
 
 - (void)lcnp_reloadUpdateTableIfLoaded {
@@ -1627,11 +2628,30 @@ didCompleteWithError:(NSError *)error {
 
 #pragma mark 数据
 
+// 进应用动画样式行：原生展开（默认）/ 淡入淡出 / 关闭。
+// 保存双写新键，并同步旧开关（非关闭=开），旧路径判定不变。
+- (NSString *)nameForLaunchAnimationStyle:(NSInteger)style {
+    if (style == 1) return @"淡入淡出";
+    if (style == 2) return @"关闭";
+    return @"原生展开";
+}
+
+- (void)setLaunchAnimationStyle:(NSInteger)style {
+    @try {
+        for (NSUserDefaults *defaults in
+             @[[LCNPEnv pluginDefaults],
+               [NSUserDefaults standardUserDefaults]]) {
+            [defaults setInteger:style
+                          forKey:@"LCNP.launchAnimation.style"];
+            [defaults synchronize];
+        }
+    } @catch (NSException *exception) {}
+    [LCNPSettings setLaunchAnimationEnabled:style != 2];
+    [self.tableView reloadData];
+}
+
 - (NSArray<NSDictionary *> *)switchRows {
     return @[
-        @{@"title": @"进应用动画", @"detail": @"关掉直接打开",
-          @"key": @"launchAnimation", @"symbol": @"arrow.up.left.and.arrow.down.right",
-          @"color": [UIColor systemPurpleColor]},
         @{@"title": @"Dock", @"detail": @"桌面底部玻璃 Dock", @"key": @"dock",
           @"symbol": @"dock.rectangle", @"color": [UIColor systemTealColor]},
         @{@"title": @"搜索", @"detail": @"桌面搜索入口", @"key": @"search",
@@ -1640,7 +2660,6 @@ didCompleteWithError:(NSError *)error {
 }
 
 - (BOOL)valueForSwitchKey:(NSString *)key {
-    if ([key isEqualToString:@"launchAnimation"]) return [LCNPSettings launchAnimationEnabled];
     if ([key isEqualToString:@"dock"]) return [LCNPSettings dockEnabled];
     return [LCNPSettings searchEnabled];
 }
@@ -1649,9 +2668,7 @@ didCompleteWithError:(NSError *)error {
     @try {
         NSString *key = [self switchRows][sender.tag][@"key"];
         BOOL enabled = sender.isOn;
-        if ([key isEqualToString:@"launchAnimation"]) {
-            [LCNPSettings setLaunchAnimationEnabled:enabled];
-        } else if ([key isEqualToString:@"dock"]) {
+        if ([key isEqualToString:@"dock"]) {
             [LCNPSettings setDockEnabled:enabled];
         } else if ([key isEqualToString:@"search"]) {
             [LCNPSettings setSearchEnabled:enabled];
@@ -1663,55 +2680,120 @@ didCompleteWithError:(NSError *)error {
     }
 }
 
-- (void)handleCardSmartTintSwitch:(UISwitch *)sender {
-    [LCNPSettings setCardSmartTintEnabled:sender.isOn];
-    // 即时生效：桌面按新口径重建卡片染色。
-    [[LCNPDesktopManager sharedManager] applyModuleSettings];
-}
-
 #pragma mark 表格
 
+// 设置主页只放插件自己的：功能开关 / 外观设置入口 /
+// 多任务管理入口 / 原生设置入口 / 更新 / 关于。
+// 原生项（宿主多任务/杂项/证书/JIT/存储）集中在
+// 「原生设置」子页，不直接平铺在主页。
+// cell/didSelect 内部沿用旧区号：0 功能开关 / 1 外观 /
+// 2 多任务（首行管理入口）/ 3 杂项 / 4 证书 / 5 JIT /
+// 6 存储 / 7 更新 / 8 关于 / 9 原生设置入口，
+// 由 lcnp_mappedIndexPath: 把主页/子页区号映射过去，
+// 行定义与处理逻辑一份共用，不另建状态。
+- (NSIndexPath *)lcnp_mappedIndexPath:(NSIndexPath *)indexPath {
+    if (self.lcnp_nativeSubpage) {
+        // 子页 0 多任务 / 1 杂项 / 2 证书 / 3 JIT / 4 存储；
+        // 多任务原生行在旧区号里整体下移一行（首行是管理入口）。
+        static const NSInteger map[] = {2, 3, 4, 5, 6};
+        NSInteger section = indexPath.section;
+        if (section < 0 || section > 4) return indexPath;
+        NSInteger row = indexPath.row + (section == 0 ? 1 : 0);
+        return [NSIndexPath indexPathForRow:row inSection:map[section]];
+    }
+    // 主页 0 功能开关 / 1 外观 / 2 多任务管理 / 3 原生设置入口 /
+    // 4 更新 / 5 关于。
+    static const NSInteger map[] = {0, 1, 2, 9, 7, 8};
+    NSInteger section = indexPath.section;
+    if (section < 0 || section > 5) return indexPath;
+    return [NSIndexPath indexPathForRow:indexPath.row
+                              inSection:map[section]];
+}
+
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
-    return 4;
+    return self.lcnp_nativeSubpage ? 5 : 6;
 }
 
 - (NSString *)tableView:(UITableView *)tableView
 titleForHeaderInSection:(NSInteger)section {
+    if (self.lcnp_nativeSubpage) {
+        if (section == 0) return @"多任务";
+        if (section == 1) return @"杂项";
+        if (section == 2) return @"证书";
+        if (section == 3) return @"JIT";
+        return @"存储";
+    }
     if (section == 0) return @"功能开关";
     if (section == 1) return @"外观";
-    if (section == 2) return @"更新";
-    return @"关于";
+    if (section == 2) return @"多任务";
+    if (section == 4) return @"更新";
+    if (section == 5) return @"关于";
+    return nil;
 }
 
 - (NSString *)tableView:(UITableView *)tableView
 titleForFooterInSection:(NSInteger)section {
+    if (self.lcnp_nativeSubpage) {
+        if (section == 0) {
+            return @"通过多任务模式可以同时打开多个 App。";
+        }
+        if (section == 2) {
+            return @"与 LC 原生设置共用同一份证书，导入后免 JIT 签名即用新证书。";
+        }
+        if (section == 3) {
+            return @"与 LC 原生设置共用同一套 JIT 配置。";
+        }
+        if (section == 4) {
+            return @"清除缓存与卸载残留的空文件，不动应用与数据。";
+        }
+        return nil;
+    }
     if (section == 0) {
-        return @"开关即时生效。";
+        return @"开关即时生效。长按后台保活设置时长与省电保护。";
+    }
+    if (section == 1) {
+        return @"深浅、壁纸、玻璃圆角、显示与动画都在外观设置里统一管理。";
     }
     return nil;
 }
 
 - (NSInteger)tableView:(UITableView *)tableView
  numberOfRowsInSection:(NSInteger)section {
-    if (section == 0) {
-        // 悬浮球入口 + 后台保活入口（三合一设置页）+ 功能开关
-        // + 隐藏应用说明 + 原生设置入口。原保活单开关已去掉。
-        return 2 + (NSInteger)[self switchRows].count + 2;
+    if (self.lcnp_nativeSubpage) {
+        if (section == 0) {
+            return (NSInteger)[[self nativeSections][0][@"rows"] count];
+        }
+        if (section == 1) {
+            return (NSInteger)[[self nativeSections][2][@"rows"] count];
+        }
+        if (section == 2) return 3;
+        if (section == 3) return 3;
+        // 清除缓存 + 数据管理三行（清理钥匙串/复制路径/回原生数据管理）。
+        return (NSInteger)[[self nativeSections][3][@"rows"] count] + 3;
     }
-    if (section == 1) return 6;
-    if (section == 2) return (NSInteger)[self updateRows].count;
+    if (section == 0) {
+        // 悬浮球入口 + 进应用动画样式 + 三格开关行
+        // （后台保活/Dock/搜索并排）+ 隐藏应用说明。
+        return 4;
+    }
+    if (section == 1) return 1;
+    if (section == 2) return 1;
+    if (section == 3) return 1;
+    if (section == 4) return (NSInteger)[self updateRows].count;
     return 3;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView
          cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    indexPath = [self lcnp_mappedIndexPath:indexPath];
     UITableViewCell *cell = LCNPCell(tableView, @"LCNPSettingsCell",
                                      UITableViewCellStyleSubtitle);
     cell.accessoryView = nil;
     cell.accessoryType = UITableViewCellAccessoryNone;
     cell.selectionStyle = UITableViewCellSelectionStyleDefault;
     if (indexPath.section == 0) {
-        // 首行悬浮球入口，其余为开关行（软件源/模块走桌面伪应用）。
+        // 悬浮球、进应用动画保持整行；后台保活/Dock/搜索
+        // 一行三格并排小卡，点按切换开关。
         if (indexPath.row == 0) {
             LCNPConfigureNativeCell(cell,
                 LCNPSymbolSquareImage(@"circle.circle.fill", [UIColor systemOrangeColor]),
@@ -1720,102 +2802,149 @@ titleForFooterInSection:(NSInteger)section {
             return cell;
         }
         if (indexPath.row == 1) {
-            // 三合一保活设置入口：功能开关/时长/省电保护都在子页。
             LCNPConfigureNativeCell(cell,
-                LCNPSymbolSquareImage(@"bolt.heart.fill",
-                    [UIColor systemGreenColor]),
-                @"后台保活",
-                [LCNPSettings backgroundKeepAliveEnabled]
-                    ? @"已开，点按设置时长与省电保护"
-                    : @"已关，点按设置");
+                LCNPSymbolSquareImage(
+                    @"arrow.up.left.and.arrow.down.right",
+                    [UIColor systemPurpleColor]),
+                @"进应用动画",
+                [self nameForLaunchAnimationStyle:
+                    LCNPLaunchAnimationStyle()]);
             cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
             return cell;
         }
-        if (indexPath.row == 2 + (NSInteger)[self switchRows].count) {
-            LCNPConfigureNativeCell(cell,
-                LCNPSymbolSquareImage(@"eye.slash.fill",
-                    [UIColor systemGrayColor]),
-                @"隐藏应用", @"长按隐藏、双击数量行解锁的说明");
-            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-            return cell;
+        if (indexPath.row == 2) {
+            return [self lcnp_tripleSwitchCell:cell];
         }
-        if (indexPath.row == 3 + (NSInteger)[self switchRows].count) {
-            LCNPConfigureNativeCell(cell,
-                LCNPSymbolSquareImage(@"gearshape.2.fill",
-                    [UIColor systemBlueColor]),
-                @"原生设置",
-                @"多任务、外观、杂项");
-            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-            return cell;
-        }
-        NSDictionary *row =
-            [self switchRows][indexPath.row - 2];
         LCNPConfigureNativeCell(cell,
-            LCNPSymbolSquareImage(row[@"symbol"], row[@"color"]),
-            row[@"title"], row[@"detail"]);
-        UISwitch *toggle = [[UISwitch alloc] init];
-        toggle.tag = indexPath.row - 2;
-        toggle.on = [self valueForSwitchKey:row[@"key"]];
-        [toggle addTarget:self action:@selector(handleSwitch:)
-            forControlEvents:UIControlEventValueChanged];
-        cell.accessoryView = toggle;
-        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+            LCNPSymbolSquareImage(@"eye.slash.fill",
+                [UIColor systemGrayColor]),
+            @"隐藏应用", @"长按隐藏、双击数量行解锁的说明");
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         return cell;
     }
     if (indexPath.section == 1) {
+        NSString *themeName = [LCNPSettings selectedWallpaperThemeName];
+        NSString *detail = [NSString stringWithFormat:@"%@ · %@",
+            LCNPAppearanceModeName(LCNPAppearanceModeCurrent()),
+            [LCNPSettings hasCustomWallpaper] ? @"自定义背景"
+                : (themeName.length > 0 ? themeName : @"默认背景")];
+        LCNPConfigureNativeCell(cell,
+            LCNPSymbolSquareImage(@"paintpalette.fill",
+                [UIColor systemPinkColor]),
+            @"外观设置", detail);
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        return cell;
+    }
+    if (indexPath.section == 2 && indexPath.row == 0) {
+        LCNPConfigureNativeCell(cell,
+            LCNPSymbolSquareImage(@"rectangle.stack.fill",
+                [UIColor systemIndigoColor]),
+            @"多任务管理", @"运行中的应用、切换卡样式、一键退出");
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        return cell;
+    }
+    if (indexPath.section == 2 || indexPath.section == 3 ||
+        (indexPath.section == 6 &&
+         indexPath.row <
+             (NSInteger)[[self nativeSections][3][@"rows"] count])) {
+        // 旧区号 2/3/6 对应 nativeSections 的多任务/杂项/存储；
+        // 多任务区首行是多任务管理入口，原生行整体下移一行。
+        NSInteger nativeSection = indexPath.section == 2 ? 0
+            : (indexPath.section == 3 ? 2 : 3);
+        NSInteger nativeRow = indexPath.section == 2
+            ? indexPath.row - 1 : indexPath.row;
+        return [self lcnp_nativeCellForTableView:tableView
+                                   nativeSection:nativeSection
+                                             row:nativeRow];
+    }
+    if (indexPath.section == 4) {
         if (indexPath.row == 0) {
             LCNPConfigureNativeCell(cell,
-                LCNPSymbolSquareImage(@"moon.stars.fill", [UIColor systemIndigoColor]),
-                @"日夜间模式",
-                LCNPAppearanceModeName(LCNPAppearanceModeCurrent()));
-            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+                LCNPSymbolSquareImage(@"checkmark.seal.fill",
+                    self.certificateImported
+                        ? [UIColor systemGreenColor]
+                        : [UIColor systemGrayColor]),
+                @"签名证书",
+                self.certificateDetailText.length > 0
+                    ? self.certificateDetailText : @"正在读取…");
+            cell.selectionStyle = UITableViewCellSelectionStyleNone;
         } else if (indexPath.row == 1) {
             LCNPConfigureNativeCell(cell,
-                LCNPSymbolSquareImage(@"square.grid.2x2.fill", [UIColor systemBlueColor]),
-                @"桌面布局",
-                [LCNPSettings nameForDesktopLayoutMode:[LCNPSettings desktopLayoutMode]]);
+                LCNPSymbolSquareImage(@"square.and.arrow.down.fill",
+                    [UIColor systemBlueColor]),
+                self.certificateImported ? @"更换证书" : @"导入证书",
+                @"选择 .p12 证书文件并输入密码");
             cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-        } else if (indexPath.row == 2) {
+        } else {
             LCNPConfigureNativeCell(cell,
-                LCNPSymbolSquareImage(@"rectangle.grid.1x2.fill", [UIColor systemIndigoColor]),
-                @"布局密度",
-                [LCNPSettings nameForDesktopLayoutDensity:
-                    [LCNPSettings desktopLayoutDensity]]);
-            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-        } else if (indexPath.row == 3) {
-            NSString *themeName = [LCNPSettings selectedWallpaperThemeName];
-            LCNPConfigureNativeCell(cell,
-                LCNPSymbolSquareImage(@"photo.fill", [UIColor systemPinkColor]),
-                @"自定义背景",
-                [LCNPSettings hasCustomWallpaper]
-                    ? @"已设置图片，点按更换主题或图片"
-                    : (themeName.length > 0
-                        ? [NSString stringWithFormat:@"主题 · %@", themeName]
-                        : @"选风景主题，或从相册选择图片"));
-            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-        } else if (indexPath.row == 4) {
-            LCNPConfigureNativeCell(cell,
-                LCNPSymbolSquareImage(@"paintpalette.fill", [UIColor systemPurpleColor]),
-                @"卡片智能取色",
-                @"网格卡片按应用图标主色染色，极简图标桌面不受影响");
-            UISwitch *toggle = [[UISwitch alloc] init];
-            toggle.on = [LCNPSettings cardSmartTintEnabled];
-            [toggle addTarget:self action:@selector(handleCardSmartTintSwitch:)
-                forControlEvents:UIControlEventValueChanged];
-            cell.accessoryView = toggle;
-            cell.selectionStyle = UITableViewCellSelectionStyleNone;
-        } else if (indexPath.row == 5) {
-            LCNPConfigureNativeCell(cell,
-                LCNPSymbolSquareImage(@"arrow.counterclockwise", [UIColor systemGrayColor]),
-                @"恢复默认背景", @"清除自定义图片与主题");
-            if (![LCNPSettings hasCustomWallpaper] &&
-                [LCNPSettings selectedWallpaperThemeID].length == 0) {
-                cell.selectionStyle = UITableViewCellSelectionStyleNone;
-            }
+                LCNPSymbolSquareImage(@"trash.fill",
+                    [UIColor systemRedColor]),
+                @"移除证书", @"清除已导入的签名证书");
         }
         return cell;
     }
-    if (indexPath.section == 2) {
+    if (indexPath.section == 5) {
+        NSUserDefaults *group = [self lcnp_appGroupDefaults];
+        if (indexPath.row == 0) {
+            NSInteger type = [group integerForKey:@"LCJITEnablerType"];
+            LCNPConfigureNativeCell(cell,
+                LCNPSymbolSquareImage(@"bolt.fill",
+                    [UIColor systemYellowColor]),
+                @"JIT 启用方式", [self lcnp_jitEnablerName:type]);
+            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        } else if (indexPath.row == 1) {
+            NSString *address =
+                [group stringForKey:@"LCSideJITServerAddress"];
+            LCNPConfigureNativeCell(cell,
+                LCNPSymbolSquareImage(@"server.rack",
+                    [UIColor systemBlueColor]),
+                @"JIT 服务器地址",
+                address.length > 0 ? address : @"未设置，点按填写");
+            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        } else {
+            NSString *udid = [group stringForKey:@"LCDeviceUDID"];
+            LCNPConfigureNativeCell(cell,
+                LCNPSymbolSquareImage(@"iphone",
+                    [UIColor systemGrayColor]),
+                @"设备 UDID",
+                udid.length > 0 ? udid : @"未设置，点按填写");
+            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        }
+        return cell;
+    }
+    if (indexPath.section == 6) {
+        NSInteger extra = indexPath.row -
+            (NSInteger)[[self nativeSections][3][@"rows"] count];
+        if (extra == 0) {
+            LCNPConfigureNativeCell(cell,
+                LCNPSymbolSquareImage(@"key.fill",
+                    [UIColor systemOrangeColor]),
+                @"清理钥匙串",
+                @"删除当前范围钥匙串条目，可能退出应用登录");
+        } else if (extra == 1) {
+            LCNPConfigureNativeCell(cell,
+                LCNPSymbolSquareImage(@"doc.on.doc.fill",
+                    [UIColor systemBlueColor]),
+                @"复制应用组路径", @"复制 App Group 容器路径");
+        } else {
+            LCNPConfigureNativeCell(cell,
+                LCNPSymbolSquareImage(@"externaldrive.fill",
+                    [UIColor systemGrayColor]),
+                @"数据管理",
+                @"移动应用组/清理未用数据文件夹回 LC 原生设置");
+            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        }
+        return cell;
+    }
+    if (indexPath.section == 9) {
+        LCNPConfigureNativeCell(cell,
+            LCNPSymbolSquareImage(@"gearshape.fill",
+                [UIColor systemGrayColor]),
+            @"高级设置", nil);
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        return cell;
+    }
+    if (indexPath.section == 7) {
         NSString *kind = [self updateRows][indexPath.row];
         if ([kind isEqualToString:@"check"]) {
             NSString *detail = @"检查 LC-iOSNative 是否有新版本";
@@ -1940,143 +3069,108 @@ titleForFooterInSection:(NSInteger)section {
 - (void)tableView:(UITableView *)tableView
 didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    indexPath = [self lcnp_mappedIndexPath:indexPath];
     @try {
         if (indexPath.section == 0) {
             if (indexPath.row == 0 && self.onOpenFloatingBall != nil) {
                 self.onOpenFloatingBall();
             } else if (indexPath.row == 1) {
-                LCNPKeepAliveSettingsViewController *keepAlive =
-                    [[LCNPKeepAliveSettingsViewController alloc] init];
-                [self.navigationController pushViewController:keepAlive
-                                                     animated:YES];
-            } else if (indexPath.row == 2
-                       + (NSInteger)[self switchRows].count) {
+                UIAlertController *sheet = [UIAlertController
+                    alertControllerWithTitle:@"进应用动画" message:nil
+                      preferredStyle:UIAlertControllerStyleActionSheet];
+                __weak typeof(self) weakSelf = self;
+                for (NSNumber *value in @[@0, @1, @2]) {
+                    NSInteger style = value.integerValue;
+                    NSString *title =
+                        [self nameForLaunchAnimationStyle:style];
+                    if (LCNPLaunchAnimationStyle() == style) {
+                        title = [@"✓ " stringByAppendingString:title];
+                    }
+                    [sheet addAction:[UIAlertAction
+                        actionWithTitle:title
+                        style:UIAlertActionStyleDefault
+                        handler:^(UIAlertAction *action) {
+                            [weakSelf setLaunchAnimationStyle:style];
+                        }]];
+                }
+                [sheet addAction:[UIAlertAction actionWithTitle:@"取消"
+                    style:UIAlertActionStyleCancel handler:nil]];
+                sheet.popoverPresentationController.sourceView =
+                    tableView;
+                sheet.popoverPresentationController.sourceRect =
+                    [tableView rectForRowAtIndexPath:indexPath];
+                [self presentViewController:sheet animated:YES
+                                 completion:nil];
+            } else if (indexPath.row == 3) {
                 LCNPShowAlert(self, @"隐藏应用",
                     @"长按桌面应用，点「隐藏应用」即可隐藏并锁定，"
                     @"桌面、Dock、搜索和文件夹里都不再显示。\n\n"
                     @"要找回来：双击搜索框下方的小房子和应用数量行，"
                     @"验证后隐藏的应用会临时显示；长按其中一个，"
                     @"点「解锁隐藏应用」只恢复这一个，其他隐藏应用仍保持隐藏。\n\n"
-                    @"想完全不露入口，可到「功能开关 → 原生设置 → 杂项」"
-                    @"打开「严格隐藏模式」。");
-            } else if (indexPath.row == 3
-                       + (NSInteger)[self switchRows].count) {
-                LCNPNativeSettingsViewController *native =
-                    [[LCNPNativeSettingsViewController alloc] init];
-                [self.navigationController pushViewController:native
-                                                     animated:YES];
+                    @"想完全不露入口，可到「高级设置」"
+                    @"「杂项」区打开「严格隐藏模式」。");
             }
             return;
         }
-        if (indexPath.section == 1 && indexPath.row == 0) {
-            UIAlertController *sheet = [UIAlertController
-                alertControllerWithTitle:@"日夜间模式"
-                                 message:@"只作用于插件桌面与界面，不改应用本身"
-                          preferredStyle:UIAlertControllerStyleActionSheet];
-            __weak typeof(self) weakSelf = self;
-            for (NSNumber *value in @[@(LCNPAppearanceModeSystem),
-                                      @(LCNPAppearanceModeLight),
-                                      @(LCNPAppearanceModeDark)]) {
-                LCNPAppearanceMode mode =
-                    (LCNPAppearanceMode)value.integerValue;
-                NSString *title = LCNPAppearanceModeName(mode);
-                if (LCNPAppearanceModeCurrent() == mode) {
-                    title = [@"✓ " stringByAppendingString:title];
-                }
-                [sheet addAction:[UIAlertAction actionWithTitle:title
-                    style:UIAlertActionStyleDefault
-                    handler:^(UIAlertAction *action) {
-                        // 即时生效：全部插件窗口 + 桌面壁纸压暗一起切。
-                        LCNPSetAppearanceMode(mode);
-                        [[LCNPDesktopManager sharedManager]
-                            applyModuleSettings];
-                        [weakSelf.tableView reloadData];
-                    }]];
-            }
-            [sheet addAction:[UIAlertAction actionWithTitle:@"取消"
-                style:UIAlertActionStyleCancel handler:nil]];
-            sheet.popoverPresentationController.sourceView = tableView;
-            sheet.popoverPresentationController.sourceRect =
-                [tableView rectForRowAtIndexPath:indexPath];
-            [self presentViewController:sheet animated:YES completion:nil];
-            return;
-        }
-        if (indexPath.section == 1 && indexPath.row == 1) {
-            UIAlertController *sheet = [UIAlertController
-                alertControllerWithTitle:@"桌面布局" message:nil
-                          preferredStyle:UIAlertControllerStyleActionSheet];
-            __weak typeof(self) weakSelf = self;
-            // 菜单只留两套：iOS 桌面网格、极简图标桌面。
-            for (NSNumber *value in @[@(LCNPDesktopLayoutModeSanHeYiGrid),
-                                      @(LCNPDesktopLayoutModeNative)]) {
-                LCNPDesktopLayoutMode mode = (LCNPDesktopLayoutMode)value.integerValue;
-                NSString *title = [LCNPSettings nameForDesktopLayoutMode:mode];
-                if ([LCNPSettings desktopLayoutMode] == mode) {
-                    title = [@"✓ " stringByAppendingString:title];
-                }
-                [sheet addAction:[UIAlertAction actionWithTitle:title
-                    style:UIAlertActionStyleDefault
-                    handler:^(UIAlertAction *action) {
-                        [LCNPSettings setDesktopLayoutMode:mode];
-                        [[LCNPDesktopManager sharedManager] applyModuleSettings];
-                        [weakSelf.tableView reloadData];
-                    }]];
-            }
-            [sheet addAction:[UIAlertAction actionWithTitle:@"取消"
-                style:UIAlertActionStyleCancel handler:nil]];
-            sheet.popoverPresentationController.sourceView = tableView;
-            sheet.popoverPresentationController.sourceRect =
-                [tableView rectForRowAtIndexPath:indexPath];
-            [self presentViewController:sheet animated:YES completion:nil];
-            return;
-        }
-        if (indexPath.section == 1 && indexPath.row == 2) {
-            UIAlertController *sheet = [UIAlertController
-                alertControllerWithTitle:@"布局密度" message:@"紧凑档一屏放更多，桌面下方空位会被利用起来"
-                          preferredStyle:UIAlertControllerStyleActionSheet];
-            __weak typeof(self) weakSelf = self;
-            for (NSNumber *value in @[@1, @0, @2]) {
-                NSInteger density = value.integerValue;
-                NSString *title = [LCNPSettings nameForDesktopLayoutDensity:density];
-                if ([LCNPSettings desktopLayoutDensity] == density) {
-                    title = [@"✓ " stringByAppendingString:title];
-                }
-                [sheet addAction:[UIAlertAction actionWithTitle:title
-                    style:UIAlertActionStyleDefault
-                    handler:^(UIAlertAction *action) {
-                        [LCNPSettings setDesktopLayoutDensity:density];
-                        [[LCNPDesktopManager sharedManager] applyModuleSettings];
-                        [weakSelf.tableView reloadData];
-                    }]];
-            }
-            [sheet addAction:[UIAlertAction actionWithTitle:@"取消"
-                style:UIAlertActionStyleCancel handler:nil]];
-            sheet.popoverPresentationController.sourceView = tableView;
-            sheet.popoverPresentationController.sourceRect =
-                [tableView rectForRowAtIndexPath:indexPath];
-            [self presentViewController:sheet animated:YES completion:nil];
-            return;
-        }
-        if (indexPath.section == 1 && indexPath.row == 3) {
-            LCNPWallpaperThemeViewController *themes =
-                [[LCNPWallpaperThemeViewController alloc] init];
-            [self.navigationController pushViewController:themes
+        if (indexPath.section == 1) {
+            LCNPAppearanceSettingsViewController *appearance =
+                [[LCNPAppearanceSettingsViewController alloc] init];
+            [self.navigationController pushViewController:appearance
                                                  animated:YES];
             return;
         }
-        if (indexPath.section == 1 && indexPath.row == 5) {
-            if (![LCNPSettings hasCustomWallpaper] &&
-                [LCNPSettings selectedWallpaperThemeID].length == 0) return;
-            if ([LCNPSettings setCustomWallpaperData:nil]) {
-                [LCNPSettings setSelectedWallpaperThemeID:nil];
-                [[LCNPDesktopManager sharedManager] applyModuleSettings];
-                [self.tableView reloadData];
+        if (indexPath.section == 2 && indexPath.row == 0) {
+            LCNPMultitaskManageViewController *manage =
+                [[LCNPMultitaskManageViewController alloc] init];
+            [self.navigationController pushViewController:manage
+                                                 animated:YES];
+            return;
+        }
+        if (indexPath.section == 9) {
+            LCNPNativeSettingsViewController *native =
+                [[LCNPNativeSettingsViewController alloc] init];
+            [self.navigationController pushViewController:native
+                                                 animated:YES];
+            return;
+        }
+        if (indexPath.section == 4) {
+            if (indexPath.row == 1) [self beginCertificateImport];
+            if (indexPath.row == 2) [self confirmRemoveCertificate];
+            return;
+        }
+        if (indexPath.section == 5) {
+            if (indexPath.row == 0) [self chooseJITEnabler];
+            else if (indexPath.row == 1)
+                [self editJITTextForKey:@"LCSideJITServerAddress"
+                                  title:@"JIT 服务器地址"];
+            else
+                [self editJITTextForKey:@"LCDeviceUDID"
+                                  title:@"设备 UDID"];
+            return;
+        }
+        if (indexPath.section == 6) {
+            NSInteger nativeCount =
+                (NSInteger)[[self nativeSections][3][@"rows"] count];
+            if (indexPath.row < nativeCount) {
+                NSDictionary *row =
+                    [self nativeSections][3][@"rows"][indexPath.row];
+                if ([row[@"action"] isEqualToString:@"clearCache"]) {
+                    [self confirmClearCache];
+                }
+            } else if (indexPath.row == nativeCount) {
+                [self confirmCleanKeychain];
+            } else if (indexPath.row == nativeCount + 1) {
+                [self copyAppGroupPath];
             } else {
-                LCNPShowAlert(self, @"恢复失败", @"清除自定义背景失败，请重试。");
+                LCNPShowAlert(self, @"数据管理",
+                    @"移动应用组文件夹、清理未用数据文件夹等"
+                    @"请回 LC 原生设置「数据管理」操作，"
+                    @"避免与宿主同时搬移数据。");
             }
             return;
         }
-        if (indexPath.section == 2) {
+        if (indexPath.section == 7) {
             NSString *kind = [self updateRows][indexPath.row];
             if ([kind isEqualToString:@"check"]) {
                 if ([self.latestUpdateInfo[@"isNewer"] boolValue] &&
@@ -2108,11 +3202,11 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
             }
             return;
         }
-        if (indexPath.section == 3 && indexPath.row == 0) {
+        if (indexPath.section == 8 && indexPath.row == 0) {
             [[LCNPDesktopManager sharedManager] hideDesktopToNativeInterface];
             return;
         }
-        if (indexPath.section == 3 && indexPath.row == 2) {
+        if (indexPath.section == 8 && indexPath.row == 2) {
             [UIPasteboard generalPasteboard].string = @"BoShao_Btc";
             NSURL *url = [NSURL URLWithString:@"weixin://"];
             BOOL canOpen = url != nil &&
@@ -2141,6 +3235,402 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     } @catch (NSException *exception) {
         LCNPShowAlert(self, @"操作失败", @"刚才的操作没完成，请重试。");
     }
+}
+
+#pragma mark 证书 / JIT / 数据管理（与宿主同一套数据）
+
+/// 宿主应用组 defaults：与原生设置同一套键，不另建存储。
+- (NSUserDefaults *)lcnp_appGroupDefaults {
+    @try {
+        NSString *groupID = LCNPStringFromObject(
+            LCNPCallObjectClassMethod(@"LCSharedUtils", @"appGroupID"));
+        if (groupID.length > 0) {
+            NSUserDefaults *group = [[NSUserDefaults alloc]
+                initWithSuiteName:groupID];
+            if (group != nil) return group;
+        }
+    } @catch (NSException *exception) {
+    }
+    return [NSUserDefaults standardUserDefaults];
+}
+
+/// 读宿主证书（LCUtils certificateData + LCSharedUtils
+/// certificatePassword，与签名入口同一读法）。密码只用于
+/// 本地解析到期时间，不回显、不写日志。
+- (void)refreshCertificateStatus {
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(
+        QOS_CLASS_UTILITY, 0), ^{
+        NSData *data = nil;
+        NSString *password = nil;
+        NSDate *updateDate = nil;
+        @try {
+            Class utilsClass = NSClassFromString(@"LCUtils");
+            SEL dataSelector = NSSelectorFromString(@"certificateData");
+            if (LCNPClassMethodSignatureMatches(utilsClass,
+                    dataSelector, "@@:")) {
+                id value = ((id (*)(id, SEL))objc_msgSend)(
+                    (id)utilsClass, dataSelector);
+                if ([value isKindOfClass:[NSData class]]) data = value;
+            }
+            Class sharedClass = NSClassFromString(@"LCSharedUtils");
+            SEL passwordSelector =
+                NSSelectorFromString(@"certificatePassword");
+            if (LCNPClassMethodSignatureMatches(sharedClass,
+                    passwordSelector, "@@:")) {
+                id value = ((id (*)(id, SEL))objc_msgSend)(
+                    (id)sharedClass, passwordSelector);
+                if ([value isKindOfClass:[NSString class]]) {
+                    password = value;
+                }
+            }
+            id stored = [[weakSelf lcnp_appGroupDefaults]
+                objectForKey:@"LCCertificateUpdateDate"];
+            if ([stored isKindOfClass:[NSDate class]]) {
+                updateDate = stored;
+            }
+        } @catch (NSException *exception) {
+            data = nil;
+        }
+        BOOL imported = data.length > 0 && password != nil;
+        NSString *detail = nil;
+        if (!imported) {
+            detail = @"未导入，免 JIT 签名不可用";
+        } else {
+            NSDate *expiry = nil;
+            NSDictionary *options = @{
+                (__bridge id)kSecImportExportPassphrase:
+                    password ?: @""};
+            CFArrayRef items = NULL;
+            OSStatus status = SecPKCS12Import(
+                (__bridge CFDataRef)data,
+                (__bridge CFDictionaryRef)options, &items);
+            if (status == errSecSuccess && items != NULL &&
+                CFArrayGetCount(items) > 0) {
+                NSDictionary *item = (__bridge NSDictionary *)
+                    CFArrayGetValueAtIndex(items, 0);
+                SecIdentityRef identity = (__bridge SecIdentityRef)
+                    item[(__bridge id)kSecImportItemIdentity];
+                SecCertificateRef cert = NULL;
+                if (identity != NULL &&
+                    SecIdentityCopyCertificate(identity, &cert) ==
+                        errSecSuccess && cert != NULL) {
+                    NSDictionary *values =
+                        (__bridge_transfer NSDictionary *)
+                        SecCertificateCopyValues(cert, (__bridge CFArrayRef)
+                            @[(__bridge id)
+                                kSecOIDX509V1ValidityNotAfter], NULL);
+                    id entry = values[(__bridge id)
+                        kSecOIDX509V1ValidityNotAfter];
+                    id raw = [entry isKindOfClass:[NSDictionary class]]
+                        ? entry[(__bridge id)kSecPropertyKeyValue] : nil;
+                    if ([raw isKindOfClass:[NSDate class]]) expiry = raw;
+                    CFRelease(cert);
+                }
+            }
+            if (items != NULL) CFRelease(items);
+            NSDateFormatter *formatter = [[NSDateFormatter alloc] init];
+            formatter.dateFormat = @"yyyy-MM-dd";
+            if (expiry != nil) {
+                NSInteger days = (NSInteger)floor(
+                    [expiry timeIntervalSinceNow] / 86400.0);
+                detail = days >= 0
+                    ? [NSString stringWithFormat:@"已导入 · %@ 到期（剩 %ld 天）",
+                        [formatter stringFromDate:expiry], (long)days]
+                    : [NSString stringWithFormat:@"已导入 · %@ 已到期",
+                        [formatter stringFromDate:expiry]];
+            } else if (updateDate != nil) {
+                detail = [NSString stringWithFormat:@"已导入 · %@ 导入",
+                    [formatter stringFromDate:updateDate]];
+            } else {
+                detail = @"已导入";
+            }
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            if (strongSelf == nil) return;
+            strongSelf.certificateImported = imported;
+            strongSelf.certificateDetailText = detail;
+            if ([strongSelf isViewLoaded]) {
+                [strongSelf.tableView reloadData];
+            }
+        });
+    });
+}
+
+- (void)beginCertificateImport {
+    UTType *p12 = [UTType typeWithFilenameExtension:@"p12"
+                                conformingToType:UTTypeData];
+    UIDocumentPickerViewController *picker =
+        [[UIDocumentPickerViewController alloc]
+            initForOpeningContentTypes:@[p12 ?: UTTypeData] asCopy:YES];
+    picker.delegate = self;
+    picker.allowsMultipleSelection = NO;
+    [self presentViewController:picker animated:YES completion:nil];
+}
+
+- (void)documentPicker:(UIDocumentPickerViewController *)controller
+    didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
+    NSURL *url = urls.firstObject;
+    if (url == nil) return;
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        NSData *data = [NSData dataWithContentsOfURL:url];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            if (strongSelf == nil) return;
+            if (data.length == 0) {
+                LCNPShowAlert(strongSelf, @"导入失败",
+                    @"读不到证书文件，请重新选择 .p12 文件。");
+                return;
+            }
+            UIAlertController *alert = [UIAlertController
+                alertControllerWithTitle:@"证书密码"
+                message:@"输入 .p12 证书密码，校验通过后与 "
+                        @"LC 原生设置共用同一份证书。"
+                preferredStyle:UIAlertControllerStyleAlert];
+            [alert addTextFieldWithConfigurationHandler:
+                ^(UITextField *field) {
+                    field.secureTextEntry = YES;
+                    field.placeholder = @"证书密码";
+                }];
+            [alert addAction:[UIAlertAction actionWithTitle:@"取消"
+                style:UIAlertActionStyleCancel handler:nil]];
+            [alert addAction:[UIAlertAction actionWithTitle:@"导入"
+                style:UIAlertActionStyleDefault
+                handler:^(UIAlertAction *action) {
+                    NSString *password =
+                        alert.textFields.firstObject.text ?: @"";
+                    [strongSelf importCertificateData:data
+                                             password:password];
+                }]];
+            [strongSelf presentViewController:alert
+                                     animated:YES completion:nil];
+        });
+    });
+}
+
+- (void)documentPickerWasCancelled:
+    (UIDocumentPickerViewController *)controller {
+}
+
+/// 校验 p12 后按宿主约定存应用组同一套键；校验不过不写，
+/// 旧证书保持不动。密码不回显、不写日志。
+- (void)importCertificateData:(NSData *)data
+                     password:(NSString *)password {
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        BOOL valid = NO;
+        NSDictionary *options = @{
+            (__bridge id)kSecImportExportPassphrase: password ?: @""};
+        CFArrayRef items = NULL;
+        OSStatus status = SecPKCS12Import((__bridge CFDataRef)data,
+            (__bridge CFDictionaryRef)options, &items);
+        if (status == errSecSuccess && items != NULL &&
+            CFArrayGetCount(items) > 0) {
+            NSDictionary *item = (__bridge NSDictionary *)
+                CFArrayGetValueAtIndex(items, 0);
+            valid = item[(__bridge id)kSecImportItemIdentity] != nil;
+        }
+        if (items != NULL) CFRelease(items);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            if (strongSelf == nil) return;
+            if (!valid) {
+                LCNPShowAlert(strongSelf, @"导入失败",
+                    @"证书校验不过（文件或密码不对），"
+                    @"旧证书未被修改。");
+                return;
+            }
+            @try {
+                NSUserDefaults *group =
+                    [strongSelf lcnp_appGroupDefaults];
+                [group setObject:data forKey:@"LCCertificateData"];
+                [group setObject:password
+                          forKey:@"LCCertificatePassword"];
+                [group setObject:[NSDate date]
+                          forKey:@"LCCertificateUpdateDate"];
+                [group synchronize];
+                // 宿主 certificateData 读应用组、兜底 standard；
+                // standard 同步一份与宿主 setCertificatePassword
+                // 双写口径一致。
+                NSUserDefaults *standard =
+                    [NSUserDefaults standardUserDefaults];
+                [standard setObject:data forKey:@"LCCertificateData"];
+                [standard setObject:password
+                             forKey:@"LCCertificatePassword"];
+                [standard setObject:[NSDate date]
+                             forKey:@"LCCertificateUpdateDate"];
+                [standard synchronize];
+            } @catch (NSException *exception) {
+                LCNPShowAlert(strongSelf, @"导入失败",
+                    @"证书保存失败，请回 LC 原生设置导入。");
+                return;
+            }
+            [strongSelf refreshCertificateStatus];
+            LCNPShowAlert(strongSelf, @"已导入证书",
+                @"与 LC 原生设置共用同一份证书，"
+                @"免 JIT 签名即用新证书。");
+        });
+    });
+}
+
+- (void)confirmRemoveCertificate {
+    if (!self.certificateImported) {
+        LCNPShowAlert(self, @"移除证书", @"当前没有已导入的证书。");
+        return;
+    }
+    UIAlertController *alert = [UIAlertController
+        alertControllerWithTitle:@"移除证书？"
+        message:@"移除后免 JIT 签名不可用，"
+                @"LC 原生设置里也会同步移除。"
+        preferredStyle:UIAlertControllerStyleAlert];
+    __weak typeof(self) weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消"
+        style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"移除"
+        style:UIAlertActionStyleDestructive
+        handler:^(UIAlertAction *action) {
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            if (strongSelf == nil) return;
+            for (NSUserDefaults *defaults in
+                 @[[strongSelf lcnp_appGroupDefaults],
+                   [NSUserDefaults standardUserDefaults]]) {
+                [defaults removeObjectForKey:@"LCCertificateData"];
+                [defaults removeObjectForKey:@"LCCertificatePassword"];
+                [defaults removeObjectForKey:@"LCCertificateUpdateDate"];
+                [defaults synchronize];
+            }
+            [strongSelf refreshCertificateStatus];
+        }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (NSString *)lcnp_jitEnablerName:(NSInteger)type {
+    switch (type) {
+        case 0: return @"SideJITServer / JITStreamer 2.0";
+        case 1: return @"StikDebug";
+        case 2: return @"JitStreamer-EB（旧）";
+        case 3: return @"StikDebug（另一个 LC）";
+        case 4: return @"SideStore";
+        case 5: return @"TrollStore";
+        case 6: return @"StosDebug";
+        case 7: return @"StosDebug（另一个 LC）";
+        default: return [NSString stringWithFormat:@"方式 %ld", (long)type];
+    }
+}
+
+- (void)chooseJITEnabler {
+    UIAlertController *sheet = [UIAlertController
+        alertControllerWithTitle:@"JIT 启用方式" message:nil
+        preferredStyle:UIAlertControllerStyleActionSheet];
+    NSInteger current = [[self lcnp_appGroupDefaults]
+        integerForKey:@"LCJITEnablerType"];
+    __weak typeof(self) weakSelf = self;
+    for (NSNumber *value in @[@0, @1, @2, @3, @4, @5, @6, @7]) {
+        NSInteger type = value.integerValue;
+        NSString *title = [self lcnp_jitEnablerName:type];
+        if (type == current) {
+            title = [@"✓ " stringByAppendingString:title];
+        }
+        [sheet addAction:[UIAlertAction actionWithTitle:title
+            style:UIAlertActionStyleDefault
+            handler:^(UIAlertAction *action) {
+                __strong typeof(weakSelf) strongSelf = weakSelf;
+                if (strongSelf == nil) return;
+                NSUserDefaults *group =
+                    [strongSelf lcnp_appGroupDefaults];
+                [group setInteger:type forKey:@"LCJITEnablerType"];
+                [group synchronize];
+                [strongSelf.tableView reloadData];
+            }]];
+    }
+    [sheet addAction:[UIAlertAction actionWithTitle:@"取消"
+        style:UIAlertActionStyleCancel handler:nil]];
+    sheet.popoverPresentationController.sourceView = self.tableView;
+    sheet.popoverPresentationController.sourceRect =
+        [self.tableView rectForRowAtIndexPath:
+            [NSIndexPath indexPathForRow:0 inSection:5]];
+    [self presentViewController:sheet animated:YES completion:nil];
+}
+
+- (void)editJITTextForKey:(NSString *)key title:(NSString *)title {
+    UIAlertController *alert = [UIAlertController
+        alertControllerWithTitle:title
+        message:@"与 LC 原生设置共用同一项，留空清除。"
+        preferredStyle:UIAlertControllerStyleAlert];
+    NSString *current = [[self lcnp_appGroupDefaults] stringForKey:key];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
+        field.text = current;
+        field.autocapitalizationType = UITextAutocapitalizationTypeNone;
+        field.autocorrectionType = UITextAutocorrectionTypeNo;
+    }];
+    __weak typeof(self) weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消"
+        style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"保存"
+        style:UIAlertActionStyleDefault
+        handler:^(UIAlertAction *action) {
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            if (strongSelf == nil) return;
+            NSString *text = [alert.textFields.firstObject.text
+                stringByTrimmingCharactersInSet:
+                    [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            NSUserDefaults *group = [strongSelf lcnp_appGroupDefaults];
+            if (text.length > 0) [group setObject:text forKey:key];
+            else [group removeObjectForKey:key];
+            [group synchronize];
+            [strongSelf.tableView reloadData];
+        }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)confirmCleanKeychain {
+    UIAlertController *alert = [UIAlertController
+        alertControllerWithTitle:@"清理钥匙串？"
+        message:@"删除当前范围全部钥匙串条目，"
+                @"可能退出应用登录。与 LC 原生数据管理同一操作。"
+        preferredStyle:UIAlertControllerStyleAlert];
+    __weak typeof(self) weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消"
+        style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"清理"
+        style:UIAlertActionStyleDestructive
+        handler:^(UIAlertAction *action) {
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            if (strongSelf == nil) return;
+            dispatch_async(dispatch_get_global_queue(
+                QOS_CLASS_UTILITY, 0), ^{
+                for (id cls in @[(__bridge id)kSecClassGenericPassword,
+                                 (__bridge id)kSecClassInternetPassword,
+                                 (__bridge id)kSecClassCertificate,
+                                 (__bridge id)kSecClassKey,
+                                 (__bridge id)kSecClassIdentity]) {
+                    SecItemDelete((__bridge CFDictionaryRef)
+                        @{(__bridge id)kSecClass: cls});
+                }
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    LCNPShowAlert(strongSelf, @"已清理",
+                        @"钥匙串条目已清理。");
+                });
+            });
+        }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)copyAppGroupPath {
+    NSString *groupID = LCNPStringFromObject(
+        LCNPCallObjectClassMethod(@"LCSharedUtils", @"appGroupID"));
+    NSURL *url = groupID.length > 0
+        ? [[NSFileManager defaultManager]
+            containerURLForSecurityApplicationGroupIdentifier:groupID]
+        : nil;
+    if (url.path.length == 0) {
+        LCNPShowAlert(self, @"复制失败", @"取不到应用组容器路径。");
+        return;
+    }
+    [UIPasteboard generalPasteboard].string = url.path;
+    LCNPShowAlert(self, @"已复制", url.path);
 }
 
 #pragma mark 插件检查更新（照 LC三合一口径，仓库 LC-iOSNative）
@@ -3520,6 +5010,33 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
 
 @end
 
+#pragma mark - 原生设置子页
+
+@implementation LCNPNativeSettingsViewController
+
+- (instancetype)init {
+    self = [super init];
+    if (self) self.lcnp_nativeSubpage = YES;
+    return self;
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    // 每次进子页刷新：清除缓存可清大小与证书状态跟着更新，
+    // 与宿主原生设置改同一项回来即同步。
+    [self.tableView reloadData];
+    if (!self.cacheBusy) [self refreshCacheSize];
+    [self refreshCertificateStatus];
+    LCNPApplyAppearanceExtras(self.navigationController);
+}
+
+/// 子页边缘返回/返回手势回设置主页，不回桌面。
+- (void)handleBackToDesktop {
+    [self.navigationController popViewControllerAnimated:YES];
+}
+
+@end
+
 #pragma mark - 自定义背景页（渐变主题网格 + 相册 + 恢复默认）
 
 @interface LCNPWallpaperThemeViewController ()
@@ -3565,7 +5082,7 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
         UIViewAutoresizingFlexibleTopMargin |
         UIViewAutoresizingFlexibleBottomMargin;
     card.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
-    card.layer.cornerRadius = 18;
+    card.layer.cornerRadius = LCNPStyleCorner(18);
     card.layer.cornerCurve = kCACornerCurveContinuous;
     UIActivityIndicatorView *spinner = [[UIActivityIndicatorView alloc]
         initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleLarge];
@@ -4583,9 +6100,9 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
 
 @end
 
-#pragma mark - 清除缓存（原生设置·存储）
+#pragma mark - 清除缓存（设置页·存储区）
 
-// 清理口径（与大哥确认）：插件设置「原生设置」里直接清，不用关
+// 清理口径（与大哥确认）：设置页「存储」区直接清，不用关
 // 插件回 LC 原生设置。只清可再生缓存与卸载留下的空残留：
 // 宿主 Library/Caches、tmp、插件图标缓存、源图标/目录缓存、
 // 下载目录里已无任务对应的孤儿目录，以及 LC 文件目录下卸载
@@ -4941,30 +6458,12 @@ static NSString *LCNPByteCountText(unsigned long long bytes) {
                  countStyle:NSByteCountFormatterCountStyleFile];
 }
 
-#pragma mark - 原生设置（同 defaults 逐项补齐）
+#pragma mark - 原生设置项（集中在「原生设置」子页）
 
-// 只留多任务、外观、杂项三区，全部写 LC 同一 defaults（standard
-// 或应用组，键名原样）。
-@interface LCNPNativeSettingsViewController ()
-@property (nonatomic, copy) NSString *cacheDetailText;
-@property (nonatomic, assign) BOOL cacheBusy;
-- (NSArray<NSDictionary *> *)nativeSections;
-@end
-
-@implementation LCNPNativeSettingsViewController
-
-- (instancetype)init {
-    return [super initWithStyle:UITableViewStyleInsetGrouped];
-}
-
-- (void)viewDidLoad {
-    [super viewDidLoad];
-    LCNPApplyNativeTableStyle(self, @"原生设置", nil);
-    [self lcnp_installEdgeSwipeBackWithTarget:nil action:NULL];
-    self.navigationItem.largeTitleDisplayMode =
-        UINavigationItemLargeTitleDisplayModeNever;
-    [self refreshCacheSize];
-}
+// 多任务、外观、杂项、存储四区全部写 LC 同一 defaults
+// （standard 或应用组，键名原样），行定义与读写口径不变，
+// 由「原生设置」子页集中承载（外观两行在外观设置子页）。
+@implementation LCNPSettingsViewController (LCNPMergedNativeSettings)
 
 /// 后台统计可清大小，算完回主线程刷新存储行。
 - (void)refreshCacheSize {
@@ -5187,23 +6686,6 @@ static NSString *LCNPByteCountText(unsigned long long bytes) {
     return sections;
 }
 
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
-    return (NSInteger)[self nativeSections].count;
-}
-- (NSString *)tableView:(UITableView *)tableView
-    titleForHeaderInSection:(NSInteger)section {
-    return [self nativeSections][section][@"title"];
-}
-- (NSString *)tableView:(UITableView *)tableView
-    titleForFooterInSection:(NSInteger)section {
-    NSString *footer = [self nativeSections][section][@"footer"];
-    return footer.length > 0 ? footer : nil;
-}
-- (NSInteger)tableView:(UITableView *)tableView
-    numberOfRowsInSection:(NSInteger)section {
-    return (NSInteger)[[self nativeSections][section][@"rows"] count];
-}
-
 - (NSString *)detailForRow:(NSDictionary *)row {
     if ([row[@"kind"] isEqualToString:@"action"]) {
         return self.cacheDetailText ?: @"计算中…";
@@ -5220,21 +6702,22 @@ static NSString *LCNPByteCountText(unsigned long long bytes) {
     return detail;
 }
 
-- (UITableViewCell *)tableView:(UITableView *)tableView
-    cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+- (UITableViewCell *)lcnp_nativeCellForTableView:(UITableView *)tableView
+                                   nativeSection:(NSInteger)nativeSection
+                                             row:(NSInteger)rowIndex {
     UITableViewCell *cell = LCNPCell(tableView, @"LCNPNativeSettingsCell",
                                      UITableViewCellStyleSubtitle);
     cell.accessoryView = nil;
     cell.accessoryType = UITableViewCellAccessoryNone;
     cell.selectionStyle = UITableViewCellSelectionStyleDefault;
     NSDictionary *row =
-        [self nativeSections][indexPath.section][@"rows"][indexPath.row];
+        [self nativeSections][nativeSection][@"rows"][rowIndex];
     LCNPConfigureNativeCell(cell,
         LCNPSymbolSquareImage(row[@"symbol"], row[@"color"]),
         row[@"title"], [self detailForRow:row]);
     if ([row[@"kind"] isEqualToString:@"toggle"]) {
         UISwitch *toggle = [[UISwitch alloc] init];
-        toggle.tag = indexPath.section * 100 + indexPath.row;
+        toggle.tag = nativeSection * 100 + rowIndex;
         toggle.on = [self boolForRow:row];
         [toggle addTarget:self action:@selector(handleNativeToggle:)
             forControlEvents:UIControlEventValueChanged];
@@ -5250,7 +6733,7 @@ static NSString *LCNPByteCountText(unsigned long long bytes) {
             ? [[self defaultsForStore:row[@"store"]]
                 floatForKey:row[@"key"]]
             : [row[@"default"] floatValue];
-        slider.tag = indexPath.section * 100 + indexPath.row;
+        slider.tag = nativeSection * 100 + rowIndex;
         [slider addTarget:self action:@selector(handleNativeSlider:)
             forControlEvents:UIControlEventValueChanged];
         cell.accessoryView = slider;
@@ -5294,16 +6777,6 @@ static NSString *LCNPByteCountText(unsigned long long bytes) {
     if (row == nil) return;
     [self setValue:@(sender.value) forRow:row];
     if (!sender.tracking) [self.tableView reloadData];
-}
-
-- (void)tableView:(UITableView *)tableView
-    didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
-    [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    NSDictionary *row =
-        [self nativeSections][indexPath.section][@"rows"][indexPath.row];
-    if ([row[@"action"] isEqualToString:@"clearCache"]) {
-        [self confirmClearCache];
-    }
 }
 
 @end
@@ -5761,7 +7234,7 @@ static NSDate *LCNPParseSourceDate(NSString *value) {
     self.cardView.frame = CGRectMake(16.0, 0.0,
         MAX(0.0, CGRectGetWidth(bounds) - 32.0), CGRectGetHeight(bounds));
     // 一张白卡多行：只有首行上圆角、末行下圆角，中间行直角相连。
-    self.cardView.layer.cornerRadius = 24.0;
+    self.cardView.layer.cornerRadius = LCNPStyleCorner(24.0);
     CACornerMask corners = 0;
     if (self.cardPosition == 0 || self.cardPosition == 1) {
         corners |= kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
@@ -6073,7 +7546,7 @@ static dispatch_queue_t LCNPAppUpdatesRefreshQueue(void) {
 - (UIButton *)glassCircleButtonWithSymbol:(NSString *)symbol
                                     label:(NSString *)label {
     UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
-    UIVisualEffectView *glass = LCNPCreateLiquidGlassView(22.0);
+    UIVisualEffectView *glass = LCNPStyleGlass(LCNPCreateLiquidGlassView(LCNPStyleCorner(22.0)));
     glass.frame = CGRectMake(0.0, 0.0, 44.0, 44.0);
     glass.userInteractionEnabled = NO;
     [button addSubview:glass];
@@ -7011,7 +8484,7 @@ heightForRowAtIndexPath:(NSIndexPath *)indexPath {
             MAX(0.0, CGRectGetWidth(tableView.bounds) - 32.0), 64.0)];
         card.backgroundColor =
             [UIColor secondarySystemGroupedBackgroundColor];
-        card.layer.cornerRadius = 24.0;
+        card.layer.cornerRadius = LCNPStyleCorner(24);
         card.layer.cornerCurve = kCACornerCurveContinuous;
         card.autoresizingMask = UIViewAutoresizingFlexibleWidth;
         [cell.contentView addSubview:card];

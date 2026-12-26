@@ -11,6 +11,95 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <objc/message.h>
 
+// 全局玻璃/圆角风格（外观区）：默认开、通透度 50、圆角标准，
+// 与改前观感一致；存值双写应用组+standard，各文件同口径读取。
+static id LCNPStyleStored(NSString *suffix) {
+    NSString *key=[LCNPDefaultsPrefix stringByAppendingString:suffix];
+    id v=[[LCNPEnv pluginDefaults] objectForKey:key];
+    if (![v isKindOfClass:[NSNumber class]])
+        v=[[NSUserDefaults standardUserDefaults] objectForKey:key];
+    return [v isKindOfClass:[NSNumber class]] ? v : nil;
+}
+static BOOL LCNPStyleGlassEnabled(void){
+    id v=LCNPStyleStored(@"appearance.glassEnabled");
+    return v ? [v boolValue] : YES;
+}
+static CGFloat LCNPStyleTransparency(void){
+    id v=LCNPStyleStored(@"appearance.glassTransparency");
+    return v ? LCNPClamp([v doubleValue],0,100) : 50;
+}
+static CGFloat LCNPStyleCorner(CGFloat r){
+    id v=LCNPStyleStored(@"appearance.cornerStyle");
+    NSInteger s=v?[v integerValue]:1;
+    CGFloat f=(s==0?0.72:(s==2?1.32:1.0));
+    return r*f;
+}
+static CGFloat LCNPStyleFontScale(void){
+    id v=LCNPStyleStored(@"appearance.displaySize");
+    NSInteger s=v?[v integerValue]:1;
+    return s==0?0.9:(s==2?1.1:1.0);
+}
+static UIColor *LCNPStyleNavBarColor(void){
+    id v=LCNPStyleStored(@"appearance.navBarColor");
+    switch (v ? [v integerValue] : 0) {
+        case 1: return [UIColor systemBlueColor];
+        case 2: return [UIColor systemPurpleColor];
+        case 3: return [UIColor systemPinkColor];
+        case 4: return [UIColor systemGreenColor];
+        case 5: return [UIColor systemOrangeColor];
+        default: return nil;
+    }
+}
+static CGFloat LCNPStyleAnimationSpeedFactor(void){
+    id v=LCNPStyleStored(@"appearance.animationSpeed");
+    NSInteger i=v?[v integerValue]:1;
+    return i==0 ? 0.8 : (i==2 ? 1.25 : 1.0);
+}
+
+// 进应用动画样式：0 原生展开（默认）/ 1 淡入淡出 / 2 关闭。
+// 新键双写应用组+standard；无新键时按旧开关迁移：
+// 原开=原生展开，原关=关闭，旧用户观感不变。
+static NSInteger LCNPLaunchAnimationStyle(void){
+    @try{
+        for(NSUserDefaults *d in @[[LCNPEnv pluginDefaults],
+                                   [NSUserDefaults standardUserDefaults]]){
+            id v=[d objectForKey:@"LCNP.launchAnimation.style"];
+            if([v isKindOfClass:[NSNumber class]]){
+                NSInteger s=[v integerValue];
+                return (s>=0&&s<=2)?s:0;
+            }
+        }
+    }@catch(NSException *e){}
+    return [LCNPSettings launchAnimationEnabled]?0:2;
+}
+
+static UIVisualEffectView *LCNPStyleGlass(UIVisualEffectView *view){
+    if(!view) return view;
+    @try{
+        CGFloat t=LCNPStyleTransparency();
+        if(!LCNPStyleGlassEnabled() || t<50){
+            CGFloat a=!LCNPStyleGlassEnabled()?0.88:(50-t)/50.0*0.45;
+            UIView *o=[[UIView alloc]initWithFrame:view.contentView.bounds];
+            o.tag=9104; o.userInteractionEnabled=NO;
+            o.backgroundColor=[[UIColor systemBackgroundColor]colorWithAlphaComponent:a];
+            o.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
+            [view.contentView insertSubview:o atIndex:0];
+        } else if(t>50){
+            CGFloat f=1.0-(t-50)/50.0*0.6;
+            CGFloat w=0,al=0;
+            if([view.backgroundColor getWhite:&w alpha:&al])
+                view.backgroundColor=[UIColor colorWithWhite:w alpha:al*f];
+            if(view.layer.borderColor){
+                UIColor *bc=[UIColor colorWithCGColor:view.layer.borderColor];
+                CGFloat bw=0,ba=0;
+                if([bc getWhite:&bw alpha:&ba])
+                    view.layer.borderColor=[UIColor colorWithWhite:bw alpha:ba*f].CGColor;
+            }
+        }
+    }@catch(NSException *e){}
+    return view;
+}
+
 /// 商店单行转交桥（实现在 LCNPSourceBox.m）：桌面点按暂停/续传
 /// 带文件夹精确定位，同包名多份不串任务。
 @interface LCNPSourcesViewController (LCNPDesktopInstallTap)
@@ -104,7 +193,7 @@ static void LCNPStabilizeAlertBackground(UIView *view) {
             UIView *overlay = [[UIView alloc] initWithFrame:content.bounds];
             overlay.tag = 9103;
             overlay.backgroundColor = [[UIColor systemBackgroundColor]
-                colorWithAlphaComponent:0.55];
+                colorWithAlphaComponent:MAX(0.55, MIN(0.9, LCNPStyleGlassEnabled() ? 0.55 + (50 - LCNPStyleTransparency()) / 100.0 : 0.88))];
             overlay.autoresizingMask = UIViewAutoresizingFlexibleWidth |
                 UIViewAutoresizingFlexibleHeight;
             overlay.userInteractionEnabled = NO;
@@ -603,7 +692,7 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
     self.backgroundColor = [UIColor clearColor];
 
     // 三合一桌面网格玻璃卡片底（cardOpacity 0.50 口径），原生桌面隐藏。
-    self.cardView = LCNPCreateLiquidGlassView(26.0);
+    self.cardView = LCNPStyleGlass(LCNPCreateLiquidGlassView(LCNPStyleCorner(26.0)));
     self.cardView.userInteractionEnabled = NO;
     self.cardView.hidden = YES;
     [self addSubview:self.cardView];
@@ -629,7 +718,7 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
     [self addSubview:self.iconImageView];
 
     // 文件夹图标：iOS 原生液态玻璃风——毛玻璃半透明圆角底 + 小图标网格。
-    self.folderPreviewView = LCNPCreateFolderLiquidGlassView(13.2);
+    self.folderPreviewView = LCNPStyleGlass(LCNPCreateFolderLiquidGlassView(LCNPStyleCorner(13.2)));
     self.folderPreviewView.userInteractionEnabled = NO;
     self.folderPreviewView.hidden = YES;
     [self addSubview:self.folderPreviewView];
@@ -695,7 +784,7 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
     [self.installOverlayView addSubview:self.installSymbolView];
 
     self.nameLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-    self.nameLabel.font = [UIFont systemFontOfSize:12.0];
+    self.nameLabel.font = [UIFont systemFontOfSize:12.0 * LCNPStyleFontScale()];
     self.nameLabel.textColor = [UIColor whiteColor];
     self.nameLabel.textAlignment = NSTextAlignmentCenter;
     self.nameLabel.numberOfLines = 2;
@@ -704,7 +793,7 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
     [self addSubview:self.nameLabel];
 
     self.versionLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-    self.versionLabel.font = [UIFont systemFontOfSize:13.5];
+    self.versionLabel.font = [UIFont systemFontOfSize:13.5 * LCNPStyleFontScale()];
     self.versionLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.65];
     self.versionLabel.numberOfLines = 1;
     self.versionLabel.lineBreakMode = NSLineBreakByTruncatingTail;
@@ -1279,7 +1368,7 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
         CGFloat textX = CGRectGetMaxX(self.iconImageView.frame) + 12.0;
         CGFloat textW = MAX(40.0, CGRectGetWidth(self.bounds) - textX - 10.0);
         CGFloat midY = CGRectGetHeight(self.bounds) / 2.0;
-        self.nameLabel.font = [UIFont systemFontOfSize:17.0
+        self.nameLabel.font = [UIFont systemFontOfSize:17.0 * LCNPStyleFontScale()
                                                 weight:UIFontWeightSemibold];
         self.nameLabel.textAlignment = NSTextAlignmentLeft;
         self.nameLabel.numberOfLines = 1;
@@ -1287,7 +1376,7 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
         self.versionLabel.textAlignment = NSTextAlignmentLeft;
         self.versionLabel.frame = CGRectMake(textX, midY + 2.0, textW, 20.0);
     } else {
-        self.nameLabel.font = [UIFont systemFontOfSize:12.0];
+        self.nameLabel.font = [UIFont systemFontOfSize:12.0 * LCNPStyleFontScale()];
         self.nameLabel.textAlignment = NSTextAlignmentCenter;
         // 手机竖屏紧凑格又窄又矮，塞不下两行标题：改单行
         // 省略号截断，文字不压下一行图标；其余格（舒适/
@@ -2135,14 +2224,11 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
         // 只写本版相对上一版的新改，不重复上一版更新内容。
         NSString *updateText =
             @"更新内容：\n"
-            @"• 多任务切换卡原位展开，上滑跟手回弹更贴近原生。\n"
-            @"• 长按拖动丝滑进编辑，合成文件夹选中框更清晰。\n"
-            @"• 极简桌面按原生大小间距排布，图标添一层白色光泽。\n"
-            @"• 应用打开过渡补齐，编辑界面更清爽。\n"
-            @"• iPad 桌面自适应列数排布，悬浮竖列添齿轮设置入口。\n"
-            @"• 下载引擎自适应提速，偶有中断亦能断点自续。\n"
-            @"• 更新蓝点校准有度，未成不亮，长名亦贴字齐整。\n"
-            @"• 原生设置补齐缓存清理，卸载余痕一并拂净。\n";
+            @"• 设置焕新一套统管，原生诸项同源同数。\n"
+            @"• 外观统一打理，深浅背景玻璃圆角随心。\n"
+            @"• 多任务管理添新，切换卡三式任选。\n"
+            @"• 进应用过渡添淡入淡出，开关三格并排清爽。\n"
+            @"• Dock 收起四菜单归桌面末席，秩序井然。\n";
         NSString *floatingText =
             @"按钮说明：\n"
             @"• 单击：展开竖列，点首页回桌面，点设置进设置页。\n"
@@ -2576,12 +2662,12 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
     [self.contentView addSubview:self.appCountView];
     [self updateAppCountLabel];
 
-    self.dockView = LCNPCreateLiquidGlassViewWithoutBorder(32.0);
+    self.dockView = LCNPStyleGlass(LCNPCreateLiquidGlassViewWithoutBorder(LCNPStyleCorner(32.0)));
     [self.contentView addSubview:self.dockView];
 }
 
 - (UIView *)makeSearchPillView {
-    UIVisualEffectView *pill = LCNPCreateLiquidGlassView(15.0);
+    UIVisualEffectView *pill = LCNPStyleGlass(LCNPCreateLiquidGlassView(LCNPStyleCorner(15.0)));
     pill.isAccessibilityElement = YES;
     pill.accessibilityLabel = @"搜索";
     pill.accessibilityTraits = UIAccessibilityTraitButton;
@@ -2863,6 +2949,16 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
     // 每步隔离：壁纸/蓝点异常不能挡住布局重建（此前整段一个 @try，
     // 前面抛错后面重建就不跑，表现为选布局桌面无效）。
     @try { [self reloadCustomWallpaper]; } @catch (NSException *e) {}
+    // 外观统一管理即时项：导航栏颜色/动画速度（默认标准 1.0）。
+    @try {
+        CGFloat factor = LCNPStyleAnimationSpeedFactor();
+        for (UIWindow *window in
+             [UIApplication sharedApplication].windows) {
+            window.layer.speed = factor;
+        }
+        self.settingsNavigationController.navigationBar.tintColor =
+            LCNPStyleNavBarColor();
+    } @catch (NSException *e) {}
     @try { [self applyWallpaperOpacity]; } @catch (NSException *e) {}
     @try { [self updateWallpaperDimAnimated:YES]; } @catch (NSException *e) {}
     @try { [self refreshBlueDots]; } @catch (NSException *e) {}
@@ -3979,9 +4075,9 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
             [LCNPCustomOrderFolderNames() containsObject:pseudo.folderName];
         if (!placed && [LCNPSettings dockEnabled]) {
             // Dock 开着时在 Dock 里算已落位；Dock 关掉时不算，
-            // 四菜单按未落位排到桌面前面，不被藏起来。用户在
+            // 四菜单按未落位排到桌面最后，不被藏起来。用户在
             // 桌面拖过（有自定义顺序）或收进文件夹的仍按上面
-            // 两条算已落位，位置不被顶回前面。
+            // 两条算已落位，位置保留不被拉回最后。
             id storedDock = [[LCNPEnv pluginDefaults]
                 objectForKey:[self dockOrderKey]];
             if ([storedDock isKindOfClass:[NSArray class]] &&
@@ -4000,12 +4096,28 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
         if (!placed) [unplaced addObject:pseudo];
     }
     if (unplaced.count > 0) {
-        NSMutableArray *front = [NSMutableArray arrayWithArray:ordered];
-        for (LCNPAppModel *pseudo in unplaced) [front removeObject:pseudo];
-        for (NSInteger i = (NSInteger)unplaced.count - 1; i >= 0; i--) {
-            [front insertObject:unplaced[i] atIndex:0];
-        }
-        ordered = front;
+        // 未落位四菜单（Dock 关闭默认回桌面）排桌面最后：
+        // 现有应用之后，按原 Dock 顺序（存档顺序优先，
+        // 无存档按默认 软件源/模块/设置/商店）。
+        id storedDock = [[LCNPEnv pluginDefaults]
+            objectForKey:[self dockOrderKey]];
+        NSArray<NSString *> *dockNames =
+            [storedDock isKindOfClass:[NSArray class]] &&
+                    [(NSArray *)storedDock count] > 0
+                ? storedDock
+                : @[@"__LCNPSources__.app", @"__LCNPModules__.app",
+                    @"__LCNPSettings__.app", @"__LCNPAppStore__.app"];
+        [unplaced sortUsingComparator:
+            ^NSComparisonResult(LCNPAppModel *a, LCNPAppModel *b) {
+                NSUInteger ia = [dockNames indexOfObject:a.folderName];
+                NSUInteger ib = [dockNames indexOfObject:b.folderName];
+                if (ia == ib) return NSOrderedSame;
+                return ia < ib ? NSOrderedAscending : NSOrderedDescending;
+            }];
+        NSMutableArray *tail = [NSMutableArray arrayWithArray:ordered];
+        for (LCNPAppModel *pseudo in unplaced) [tail removeObject:pseudo];
+        [tail addObjectsFromArray:unplaced];
+        ordered = tail;
     }
     self.allApps = ordered;
     [self updateAppCountLabel];
@@ -4041,6 +4153,10 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
         NSMutableArray<NSString *> *merged =
             [NSMutableArray arrayWithArray:savedOrder];
         for (LCNPAppModel *app in self.apps) {
+            // 未落位四菜单不冻进自定义顺序：否则下次算已落位，
+            // 新装应用追加后四菜单就不再在桌面最后。用户手动
+            // 拖动落位时走拖动存档，不受此排除影响。
+            if ([unplaced containsObject:app]) continue;
             if (app.folderName.length > 0 &&
                 ![app.folderName hasPrefix:@"__LCNPInstalling__"] &&
                 ![merged containsObject:app.folderName]) {
@@ -4573,7 +4689,7 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
     UIView *backdrop = [[UIView alloc] initWithFrame:overlay.bounds];
     backdrop.autoresizingMask = UIViewAutoresizingFlexibleWidth |
                                 UIViewAutoresizingFlexibleHeight;
-    UIVisualEffectView *blur = LCNPCreateLiquidGlassBackdropView();
+    UIVisualEffectView *blur = LCNPStyleGlass(LCNPCreateLiquidGlassBackdropView());
     blur.frame = backdrop.bounds;
     blur.autoresizingMask = UIViewAutoresizingFlexibleWidth |
                             UIViewAutoresizingFlexibleHeight;
@@ -4650,7 +4766,7 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
     UIButton *more = [UIButton buttonWithType:UIButtonTypeSystem];
     more.frame = CGRectMake(panelX + panelWidth - 44.0, titleY + 4.0,
                             36.0, 36.0);
-    UIVisualEffectView *moreGlass = LCNPCreateFolderLiquidGlassView(18.0);
+    UIVisualEffectView *moreGlass = LCNPStyleGlass(LCNPCreateFolderLiquidGlassView(LCNPStyleCorner(18.0)));
     moreGlass.frame = more.bounds;
     moreGlass.userInteractionEnabled = NO;
     [more addSubview:moreGlass];
@@ -4713,7 +4829,7 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
                      cornerRadius:40.0].CGPath;
     panelShadow.userInteractionEnabled = NO;
     [content addSubview:panelShadow];
-    UIVisualEffectView *panel = LCNPCreateFolderLiquidGlassView(40.0);
+    UIVisualEffectView *panel = LCNPStyleGlass(LCNPCreateFolderLiquidGlassView(LCNPStyleCorner(40.0)));
     panel.tag = 7002; // 空白关闭手势靠它认面板内非图标空白
     panel.frame = CGRectMake(panelX, panelY, panelWidth, panelHeight);
     [content addSubview:panel];
@@ -5887,7 +6003,11 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
     cloneShadow.userInteractionEnabled = NO;
     cloneShadow.tag = 7305;
     [clone addSubview:cloneShadow];
-    UIImageView *cloneIcon = [[UIImageView alloc] initWithFrame:clone.bounds];
+    UIImageView *cloneIcon = [[UIImageView alloc] initWithFrame:
+        fadeStyle ? CGRectMake(
+            (CGRectGetWidth(window.bounds) - 72.0) / 2.0,
+            (CGRectGetHeight(window.bounds) - 72.0) / 2.0,
+            72.0, 72.0) : clone.bounds];
     cloneIcon.image = [iconView currentIconImage] ?:
         [iconView.app cachedIconImage] ?: [iconView.app iconImage];
     cloneIcon.contentMode = UIViewContentModeScaleAspectFill;
@@ -5987,7 +6107,7 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
     panelY = LCNPClamp(panelY, topLimit,
                        MAX(topLimit, bottomLimit - panelHeight));
 
-    UIVisualEffectView *panel = LCNPCreateLiquidGlassView(28.0);
+    UIVisualEffectView *panel = LCNPStyleGlass(LCNPCreateLiquidGlassView(LCNPStyleCorner(28.0)));
     // 缩放锚点落在靠图标一侧，菜单像从图标处长出来（原生口径）。
     CGFloat anchorX = panelWidth > 0.0
         ? LCNPClamp((CGRectGetMidX(iconFrame) - panelX) / panelWidth,
@@ -8464,7 +8584,7 @@ didFinishPicking:(NSArray<PHPickerResult *> *)results {
             activateRunningGuestForApp:app
                              iconFrame:iconFrame
                               directly:directly ||
-                                  ![LCNPSettings launchAnimationEnabled]]) {
+                                  LCNPLaunchAnimationStyle() == 2]) {
         [[LCNPGuestManager sharedManager]
             minimizeVisibleGuestsExceptApp:app];
         [[LCNPDesktopManager sharedManager] noteAppLaunched:app];
@@ -8474,7 +8594,8 @@ didFinishPicking:(NSArray<PHPickerResult *> *)results {
     [[LCNPGuestManager sharedManager] minimizeVisibleGuestsExceptApp:app];
     if ([[LCNPGuestManager sharedManager] restoreHiddenGuestForApp:app
                                                           iconFrame:iconFrame
-                                                           directly:directly]) {
+                                                           directly:directly ||
+                                      LCNPLaunchAnimationStyle() == 2]) {
         [[LCNPDesktopManager sharedManager] noteAppLaunched:app];
         [self saveCurrentPage];
         return;
@@ -8492,7 +8613,7 @@ didFinishPicking:(NSArray<PHPickerResult *> *)results {
         return;
     }
 
-    if (directly || ![LCNPSettings launchAnimationEnabled]) {
+    if (directly || LCNPLaunchAnimationStyle() == 2) {
         // 直接进（切换卡/竖列）或进应用动画关掉：不做放大克隆，
         // 直接启动（仍先把 key 还给 LC 原生窗口）。
         [self saveCurrentPage];
@@ -8537,10 +8658,17 @@ didFinishPicking:(NSArray<PHPickerResult *> *)results {
     // 打开：窗口从图标位置弹出、四周扩大到全屏；启动底色随
     // 窗口展开，图标只在原尺寸短暂出现并快速淡出，绝不拉伸。
     [self.launchCloneView removeFromSuperview];
-    UIView *clone = [[UIView alloc] initWithFrame:iconFrame];
+    // 淡入淡出：全屏启动层交叉淡入盖桌面，不做图标展开；
+    // 原生展开参数与路径一字不改。
+    BOOL fadeStyle = LCNPLaunchAnimationStyle() == 1 &&
+        !UIAccessibilityIsReduceMotionEnabled();
+    UIView *clone = [[UIView alloc] initWithFrame:
+        fadeStyle ? window.bounds : iconFrame];
     clone.backgroundColor = LCNPAverageColorForImage([app iconImage]);
     clone.clipsToBounds = YES;
-    clone.layer.cornerRadius = CGRectGetWidth(iconFrame) * 0.225;
+    clone.alpha = fadeStyle ? 0.0 : 1.0;
+    clone.layer.cornerRadius = fadeStyle ? 0.0
+        : CGRectGetWidth(iconFrame) * 0.225;
     clone.layer.cornerCurve = kCACornerCurveContinuous;
     // 不挂 shadow：clipsToBounds 下阴影本就被裁掉，留着只增加
     // 展开逐帧的离屏渲染负担。
@@ -8564,7 +8692,7 @@ didFinishPicking:(NSArray<PHPickerResult *> *)results {
     // 挂在 cloneIcon 内，随图标一起淡出，不留在全屏窗口上。
     LCNPIconGlossView *launchGloss =
         [[LCNPIconGlossView alloc] initWithFrame:cloneIcon.bounds];
-    launchGloss.glossCornerRadius = CGRectGetWidth(iconFrame) * 0.225;
+    launchGloss.glossCornerRadius = CGRectGetWidth(cloneIcon.bounds) * 0.225;
     launchGloss.autoresizingMask = UIViewAutoresizingFlexibleWidth |
                                    UIViewAutoresizingFlexibleHeight;
     [cloneIcon addSubview:launchGloss];
@@ -8617,6 +8745,19 @@ didFinishPicking:(NSArray<PHPickerResult *> *)results {
     [CATransaction flush];
     self.launchAnimationStartTime =
         [NSProcessInfo processInfo].systemUptime;
+    if (fadeStyle) {
+        // 桌面淡出、启动层淡入交叉过渡约 0.30 秒；动画速度
+        // 倍率走窗口 layer.speed 自动叠加。客体就绪后
+        // deferLaunchReveal 再淡出启动层露客体，不闪黑。
+        [UIView animateWithDuration:0.30 delay:0.0
+                            options:UIViewAnimationOptionCurveEaseInOut |
+                                    UIViewAnimationOptionBeginFromCurrentState
+                         animations:^{
+            clone.alpha = 1.0;
+            weakSelf.contentView.alpha = 0.0;
+        } completion:nil];
+        return;
+    }
     LCNPAnimateLaunchCornerRadius(clone, 0.0,
                                   openParams.duration,
                                   openParams.damping);
@@ -8662,7 +8803,9 @@ didFinishPicking:(NSArray<PHPickerResult *> *)results {
         self.launchAnimationStartTime;
     // 等展开基本走完（留末段 0.04 秒与淡出重叠），再把
     // 全屏克隆淡出露底下已就绪的客体，不再半路硬切。
-    NSTimeInterval wait = MAX(0.0, openParams.duration - elapsed - 0.04);
+    NSTimeInterval wait = LCNPLaunchAnimationStyle() == 1
+        ? MAX(0.0, 0.30 - elapsed)
+        : MAX(0.0, openParams.duration - elapsed - 0.04);
     __weak typeof(self) weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
                                  (int64_t)(wait * NSEC_PER_SEC)),
@@ -8686,6 +8829,29 @@ didFinishPicking:(NSArray<PHPickerResult *> *)results {
 - (void)reverseLaunchAnimationToRect:(CGRect)iconFrame {
     UIView *clone = self.launchCloneView;
     UIView *cloneIcon = [clone viewWithTag:2001];
+    if (LCNPLaunchAnimationStyle() == 1 && clone != nil &&
+        CGRectGetWidth(clone.bounds) > CGRectGetWidth(iconFrame) * 2.0) {
+        // 淡入淡出启动失败：启动层淡出、桌面淡回，不缩回图标。
+        __weak typeof(self) weakSelf = self;
+        [UIView animateWithDuration:0.25 delay:0.0
+                            options:UIViewAnimationOptionCurveEaseInOut |
+                                    UIViewAnimationOptionBeginFromCurrentState
+                         animations:^{
+            clone.alpha = 0.0;
+            weakSelf.contentView.alpha = 1.0;
+            weakSelf.wallpaperView.alpha =
+                [LCNPSettings wallpaperOpacity];
+        } completion:^(BOOL finished) {
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            [clone removeFromSuperview];
+            if (strongSelf != nil &&
+                strongSelf.launchCloneView == clone) {
+                strongSelf.launchCloneView = nil;
+                strongSelf.launching = NO;
+            }
+        }];
+        return;
+    }
     // 图标中后段淡回（延后 0.10 秒、0.28 秒 EaseOut），与缩回
     // 弹簧末段对齐，不早不晚；放大倍率在下方同一弹簧里同步收回。
     [UIView animateWithDuration:0.28
@@ -8796,7 +8962,7 @@ didFinishPicking:(NSArray<PHPickerResult *> *)results {
 #pragma mark 搜索
 
 - (void)setupSearchOverlay {
-    UIVisualEffectView *overlay = LCNPCreateLiquidGlassBackdropView();
+    UIVisualEffectView *overlay = LCNPStyleGlass(LCNPCreateLiquidGlassBackdropView());
     overlay.hidden = YES;
     overlay.alpha = 0.0;
     [self.view addSubview:overlay];
@@ -8823,7 +8989,7 @@ didFinishPicking:(NSArray<PHPickerResult *> *)results {
     self.searchTextField.textColor = [UIColor whiteColor];
     self.searchTextField.tintColor = [UIColor whiteColor];
     self.searchTextField.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.14];
-    LCNPApplyLiquidGlassEdge(self.searchTextField, 12.0);
+    LCNPApplyLiquidGlassEdge(self.searchTextField, LCNPStyleCorner(12.0));
     self.searchTextField.leftView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 12, 1)];
     self.searchTextField.leftViewMode = UITextFieldViewModeAlways;
     self.searchTextField.returnKeyType = UIReturnKeySearch;
@@ -9123,7 +9289,7 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [super viewDidLoad];
     self.view.backgroundColor = [UIColor clearColor];
 
-    UIVisualEffectView *pill = LCNPCreateLiquidGlassView(20.0);
+    UIVisualEffectView *pill = LCNPStyleGlass(LCNPCreateLiquidGlassView(LCNPStyleCorner(20.0)));
     // 回 LC 原生界面后的切换桌面按钮改蓝色：蓝 tint 放在玻璃内容层
     // （模糊之上、高光描边之下），白字不变，原生浅色界面上也看得清。
     pill.contentView.backgroundColor =

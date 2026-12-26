@@ -10,7 +10,7 @@
 #import <CommonCrypto/CommonDigest.h>
 #include <string.h>
 
-NSString *const LCNPVersion = @"1.3";
+NSString *const LCNPVersion = @"1.4";
 NSString *const LCNPDisplayName = @"LC原生插件（LC-iOSNative）";
 NSString *const LCNPDefaultsPrefix = @"LCNP.";
 NSString *const LCNPAppearanceModeChangedNotification =

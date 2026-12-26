@@ -13,6 +13,79 @@
 #import <QuartzCore/QuartzCore.h>
 #import <AVFoundation/AVFoundation.h>
 
+// 全局玻璃/圆角风格（外观区）：默认开、通透度 50、圆角标准，
+// 与改前观感一致；存值双写应用组+standard，各文件同口径读取。
+static id LCNPStyleStored(NSString *suffix) {
+    NSString *key=[LCNPDefaultsPrefix stringByAppendingString:suffix];
+    id v=[[LCNPEnv pluginDefaults] objectForKey:key];
+    if (![v isKindOfClass:[NSNumber class]])
+        v=[[NSUserDefaults standardUserDefaults] objectForKey:key];
+    return [v isKindOfClass:[NSNumber class]] ? v : nil;
+}
+static BOOL LCNPStyleGlassEnabled(void){
+    id v=LCNPStyleStored(@"appearance.glassEnabled");
+    return v ? [v boolValue] : YES;
+}
+static CGFloat LCNPStyleTransparency(void){
+    id v=LCNPStyleStored(@"appearance.glassTransparency");
+    return v ? LCNPClamp([v doubleValue],0,100) : 50;
+}
+static CGFloat LCNPStyleCorner(CGFloat r){
+    id v=LCNPStyleStored(@"appearance.cornerStyle");
+    NSInteger s=v?[v integerValue]:1;
+    CGFloat f=(s==0?0.72:(s==2?1.32:1.0));
+    return r*f;
+}
+static CGFloat LCNPStyleFontScale(void){
+    id v=LCNPStyleStored(@"appearance.displaySize");
+    NSInteger s=v?[v integerValue]:1;
+    return s==0?0.9:(s==2?1.1:1.0);
+}
+
+// 进应用动画样式：0 原生展开（默认）/ 1 淡入淡出 / 2 关闭。
+// 新键双写应用组+standard；无新键时按旧开关迁移：
+// 原开=原生展开，原关=关闭，旧用户观感不变。
+static NSInteger LCNPLaunchAnimationStyle(void){
+    @try{
+        for(NSUserDefaults *d in @[[LCNPEnv pluginDefaults],
+                                   [NSUserDefaults standardUserDefaults]]){
+            id v=[d objectForKey:@"LCNP.launchAnimation.style"];
+            if([v isKindOfClass:[NSNumber class]]){
+                NSInteger s=[v integerValue];
+                return (s>=0&&s<=2)?s:0;
+            }
+        }
+    }@catch(NSException *e){}
+    return [LCNPSettings launchAnimationEnabled]?0:2;
+}
+
+static UIVisualEffectView *LCNPStyleGlass(UIVisualEffectView *view){
+    if(!view) return view;
+    @try{
+        CGFloat t=LCNPStyleTransparency();
+        if(!LCNPStyleGlassEnabled() || t<50){
+            CGFloat a=!LCNPStyleGlassEnabled()?0.88:(50-t)/50.0*0.45;
+            UIView *o=[[UIView alloc]initWithFrame:view.contentView.bounds];
+            o.tag=9104; o.userInteractionEnabled=NO;
+            o.backgroundColor=[[UIColor systemBackgroundColor]colorWithAlphaComponent:a];
+            o.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
+            [view.contentView insertSubview:o atIndex:0];
+        } else if(t>50){
+            CGFloat f=1.0-(t-50)/50.0*0.6;
+            CGFloat w=0,al=0;
+            if([view.backgroundColor getWhite:&w alpha:&al])
+                view.backgroundColor=[UIColor colorWithWhite:w alpha:al*f];
+            if(view.layer.borderColor){
+                UIColor *bc=[UIColor colorWithCGColor:view.layer.borderColor];
+                CGFloat bw=0,ba=0;
+                if([bc getWhite:&bw alpha:&ba])
+                    view.layer.borderColor=[UIColor colorWithWhite:bw alpha:ba*f].CGColor;
+            }
+        }
+    }@catch(NSException *e){}
+    return view;
+}
+
 static const void *LCNPGuestStateKey = &LCNPGuestStateKey;
 /// 插件自己调 minimizeWindow/closeWindow 的嵌套深度。原生标题栏/灰坞
 /// 触发的收起要先同步露插件桌面，插件切换应用时的收起不能误锁桌面。
@@ -1568,6 +1641,7 @@ static void LCNPVideoSignalCallback(CFNotificationCenterRef center,
 @property (nonatomic, assign) NSInteger switcherSelectedIndex;
 @property (nonatomic, assign) BOOL switcherPresented;
 @property (nonatomic, assign) CGFloat switcherCardStride;
+@property (nonatomic, assign) NSInteger switcherCardStyle; // 0原生堆叠 1平铺展开 2波浪堆叠
 // 丝滑化状态：背景容器单独淡入淡出；上滑关卡的卡不被连续
 // 插值覆盖；点卡放大/回桌面缩回期间防重复触发，代次号让
 // 中途被外部 dismiss 的退出动画 completion 失效不误激活。
@@ -3168,7 +3242,7 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
         return clone;
     }
     // 没截到真画面也不许空白纯色：液态玻璃海报 + 桌面同源图标 + 名称。
-    UIVisualEffectView *glass = LCNPCreateLiquidGlassView(28.0);
+    UIVisualEffectView *glass = LCNPStyleGlass(LCNPCreateLiquidGlassView(LCNPStyleCorner(28.0)));
     // 无快照海报玻璃压低透明度，展开到全屏也不整屏白雾。
     glass.alpha = 0.45;
     glass.tag = 3004;
@@ -3229,6 +3303,15 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
         if (completion != nil) completion();
         return;
     }
+    // 淡入淡出样式：全屏快照交叉淡入/淡出，不缩放不收回图标；
+    // 原生展开/收回参数一字不改。Reduce Motion 上面已直达。
+    BOOL fadeStyle = LCNPLaunchAnimationStyle() == 1;
+    BOOL fadeOpening = CGRectGetWidth(toFrame) >= 120.0;
+    if (fadeStyle) {
+        fromFrame = scene.coordinateSpace.bounds;
+        toFrame = scene.coordinateSpace.bounds;
+        cornerRadius = 0.0;
+    }
     UIWindow *window = [[UIWindow alloc] initWithWindowScene:scene];
     LCNPApplyAppearanceModeToWindow(window);
     window.frame = scene.coordinateSpace.bounds;
@@ -3242,7 +3325,8 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
     window.rootViewController = root;
     UIView *clone = [self transitionCloneForState:state frame:fromFrame];
     clone.layer.cornerRadius = cornerRadius;
-    BOOL opening = CGRectGetWidth(toFrame) >= 120.0;
+    BOOL opening = fadeStyle ? fadeOpening
+        : CGRectGetWidth(toFrame) >= 120.0;
     if (opening) {
         // 打开窗口弹出四周扩大到全屏，不挂阴影。
         toFrame = scene.coordinateSpace.bounds;
@@ -3304,6 +3388,34 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
                                  (int64_t)((opening ? 0.85 : 0.6) * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), finish);
+    if (fadeStyle) {
+        UIView *snap = [clone viewWithTag:3001];
+        UIView *icon = [clone viewWithTag:3002];
+        if (snap != nil) {
+            snap.frame = clone.bounds;
+            snap.autoresizingMask = UIViewAutoresizingFlexibleWidth |
+                UIViewAutoresizingFlexibleHeight;
+            snap.alpha = 1.0;
+            if (icon != nil) icon.alpha = 0.0;
+        }
+        clone.layer.shadowOpacity = 0.0;
+        clone.layer.shadowPath = nil;
+        clone.alpha = opening ? 0.0 : 1.0;
+        [clone layoutIfNeeded];
+        [CATransaction flush];
+        // 打开：快照淡入盖桌面/切换卡；回桌面：快照淡出露桌面。
+        // 约 0.30 秒交叉过渡，动画速度倍率走窗口 layer.speed
+        // 自动叠加；横屏 frame 用场景坐标，不改方向。
+        [UIView animateWithDuration:0.30 delay:0.0
+                            options:UIViewAnimationOptionCurveEaseInOut |
+                                    UIViewAnimationOptionBeginFromCurrentState
+                         animations:^{
+            clone.alpha = opening ? 1.0 : 0.0;
+        } completion:^(BOOL finished) {
+            finish();
+        }];
+        return;
+    }
     // 打开分两条路径：
     // 1) 切换器大卡展开（fromFrame 宽高接近卡面）→ 内容连续放大，无图标淡出
     // 2) 桌面图标打开（fromFrame 较小）→ 图标淡出 + 快照揭示（原 C 效果）
@@ -3783,6 +3895,26 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
     return nil;
 }
 
+
+#pragma mark - 多任务管理：切换卡样式
+
+// 样式存插件 defaults（应用组 + standard 双写，与设置页
+// 同一键）；默认原生堆叠，旧用户无存值即原生。
+- (NSInteger)currentSwitcherCardStyle {
+    @try {
+        for (NSUserDefaults *defaults in
+             @[[LCNPEnv pluginDefaults],
+               [NSUserDefaults standardUserDefaults]]) {
+            id value = [defaults objectForKey:@"LCNP.switcher.cardStyle"];
+            if ([value isKindOfClass:[NSNumber class]]) {
+                NSInteger style = [value integerValue];
+                return (style >= 0 && style <= 2) ? style : 0;
+            }
+        }
+    } @catch (NSException *exception) {}
+    return 0;
+}
+
 - (BOOL)presentAppSwitcher {
     @try {
         // 点卡放大退出中不重开，免得两套动画抢同一窗口；
@@ -4115,6 +4247,37 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
         if (card == self.switcherPanningCard) continue;
         CGFloat signedDistance = (CGFloat)card.tag - centerIndex;
         CGFloat distance = fabs(signedDistance);
+        if (self.switcherCardStyle == 1) {
+            // 平铺展开：卡不重叠平铺，邻卡只轻微缩小变淡、不下沉。
+            CGFloat nearFlat = MIN(distance, 1.0);
+            CGFloat smoothFlat = nearFlat * nearFlat * (3.0 - 2.0 * nearFlat);
+            CGFloat farFlat = MAX(0.0, MIN(distance - 1.0, 1.0));
+            CGFloat scaleFlat = 1.0 - 0.06 * smoothFlat - 0.03 * farFlat;
+            card.alpha = 1.0 - 0.22 * smoothFlat - 0.10 * farFlat;
+            card.transform = CGAffineTransformMakeScale(scaleFlat, scaleFlat);
+            card.layer.zPosition = 100.0 - MIN(distance, 3.0) * 10.0;
+            continue;
+        }
+        if (self.switcherCardStyle == 2) {
+            // 波浪堆叠：卡错落起伏（中心最高、邻卡逐级下沉）、
+            // 带轻微倾斜，滑动时波形跟手连续移动。
+            CGFloat nearWave = MIN(distance, 1.0);
+            CGFloat smoothWave = nearWave * nearWave * (3.0 - 2.0 * nearWave);
+            CGFloat farWave = MAX(0.0, MIN(distance - 1.0, 1.0));
+            CGFloat scaleWave = 1.0 - 0.05 * smoothWave - 0.03 * farWave;
+            card.alpha = 1.0 - 0.18 * smoothWave - 0.10 * farWave;
+            CGFloat waveY = 30.0 * (1.0 - cos(MIN(distance, 2.0) * 1.15)) / 2.0
+                + 8.0 * farWave;
+            CGFloat tilt = MAX(-1.5, MIN(1.5, signedDistance)) * 0.030;
+            CGAffineTransform transformWave =
+                CGAffineTransformMakeScale(scaleWave, scaleWave);
+            transformWave = CGAffineTransformConcat(transformWave,
+                CGAffineTransformMakeRotation(tilt));
+            card.transform = CGAffineTransformConcat(transformWave,
+                CGAffineTransformMakeTranslation(0.0, waveY));
+            card.layer.zPosition = 100.0 - MIN(distance, 3.0) * 10.0;
+            continue;
+        }
         if (distance > 2.5 && card.alpha <= farAlpha + 0.01) continue;
         CGFloat near = MIN(distance, 1.0);
         CGFloat smooth = near * near * (3.0 - 2.0 * near);
@@ -4363,6 +4526,9 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
 
     // 原生比例：卡约屏宽 72%、屏高 72%，整卡屏幕居中（旧版近全高
     // 太大）；图标+名称在卡上方，底部不放图标排。
+    // 切换卡样式：0 原生堆叠（参数一字不改）/ 1 平铺展开 /
+    // 2 波浪堆叠。三套共用数据与点卡展开、上滑关闭逻辑。
+    self.switcherCardStyle = [self currentSwitcherCardStyle];
     CGFloat cardWidth = landscape
         ? MIN(width * 0.52, height * 1.05)
         : width * 0.76;
@@ -4370,10 +4536,25 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
     // 上方 36pt 是图标+名称行，整组居中。
     CGFloat cardHeight = landscape ? height * 0.82
                                    : 36.0 + height * 0.76;
+    CGFloat stride = cardWidth * 0.82;
+    if (self.switcherCardStyle == 1) {
+        // 平铺：卡缩小留间隙平铺排布，步距=卡宽+间隙不重叠。
+        cardWidth = landscape ? MIN(width * 0.40, height * 0.95)
+                              : width * 0.62;
+        cardHeight = landscape ? height * 0.78
+                               : 36.0 + height * 0.62;
+        stride = cardWidth + 16.0;
+    } else if (self.switcherCardStyle == 2) {
+        // 波浪：卡略小、步距更小重叠更多，起伏在 layout 里算。
+        cardWidth = landscape ? MIN(width * 0.46, height * 1.00)
+                              : width * 0.68;
+        cardHeight = landscape ? height * 0.80
+                               : 36.0 + height * 0.68;
+        stride = cardWidth * 0.72;
+    }
     CGFloat cardTop = (height - cardHeight) / 2.0;
     (void)safe;
     // 步距小于卡宽形成左右重叠堆叠，邻卡只露边和上方标题。
-    CGFloat stride = cardWidth * 0.82;
     self.switcherCardStride = stride;
 
     UIScrollView *scroll = [[UIScrollView alloc] initWithFrame:bounds];
@@ -5741,7 +5922,7 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
         overlay.rootViewController = overlayController;
         self.classicOverlayWindow = overlay;
 
-        UIVisualEffectView *backdrop = LCNPCreateLiquidGlassBackdropView();
+        UIVisualEffectView *backdrop = LCNPStyleGlass(LCNPCreateLiquidGlassBackdropView());
         backdrop.frame = screenBounds;
         backdrop.autoresizingMask =
             UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
