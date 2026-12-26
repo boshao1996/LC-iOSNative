@@ -81,20 +81,6 @@ static void LCNPReapplyGlassStyle(UIVisualEffectView *view,
 /// 进应用窗口克隆标记：属性被覆盖/动画被打断时也能按标记扫净残留。
 static const NSInteger LCNPLaunchCloneTag = 9102;
 
-/// 默认弹窗标题居中：系统标题标签不跟随富文本段落的居中
-/// （有正文时靠左），在弹窗视图树里找到标题标签强制居中，
-/// 正文左对齐不变。找不到就什么都不做，照常弹出。
-static void LCNPCenterAlertTitleLabel(UIView *view, NSString *title) {
-    if (view == nil || title.length == 0) return;
-    if ([view isKindOfClass:[UILabel class]] &&
-        [((UILabel *)view).text isEqualToString:title]) {
-        ((UILabel *)view).textAlignment = NSTextAlignmentCenter;
-    }
-    for (UIView *subview in view.subviews) {
-        LCNPCenterAlertTitleLabel(subview, title);
-    }
-}
-
 /// 弹窗别太透：系统毛玻璃底上叠一层半实底色，字看得清，
 /// 仍保留一点透感。找不到毛玻璃层就什么都不做。
 static void LCNPStabilizeAlertBackground(UIView *view) {
@@ -2193,11 +2179,15 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
             @"• 长按：关闭全部应用。\n"
             @"• 竖列红叉/长按图标：关闭该应用。\n"
             @"• 拖动：四边吸附。";
-        NSString *message = [updateText stringByAppendingString:floatingText];
         NSString *title = [NSString stringWithFormat:
             @"LC-iOSNative v%@", LCNPVersion];
+        // 大标题放正文首行居中：系统标题标签宽度只包文字且靠左，
+        // 改 textAlignment 也不居中（真机已证），首行段落居中才稳。
+        NSString *titleLine = [title stringByAppendingString:@"\n\n"];
+        NSString *message = [[titleLine stringByAppendingString:updateText]
+            stringByAppendingString:floatingText];
         UIAlertController *alert = [UIAlertController
-            alertControllerWithTitle:title
+            alertControllerWithTitle:nil
                              message:message
                       preferredStyle:UIAlertControllerStyleAlert];
         // 标题蓝色、更新内容小标题红色+正文自适应深色、按钮说明（标题+正文）红色。
@@ -2230,16 +2220,17 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
                                                     weight:UIFontWeightSemibold];
             UIFont *bodyFont = [UIFont systemFontOfSize:13.5
                                                  weight:UIFontWeightRegular];
-            NSAttributedString *attributedTitle =
-                [[NSAttributedString alloc] initWithString:title attributes:@{
-                    NSFontAttributeName: titleFont,
-                    NSForegroundColorAttributeName:
-                        [UIColor systemBlueColor],
-                    NSParagraphStyleAttributeName: titleStyle,
-                    NSKernAttributeName: @0.2,
-                }];
             NSMutableAttributedString *attributedMessage =
                 [[NSMutableAttributedString alloc] init];
+            [attributedMessage appendAttributedString:
+                [[NSAttributedString alloc] initWithString:titleLine
+                    attributes:@{
+                        NSFontAttributeName: titleFont,
+                        NSForegroundColorAttributeName:
+                            [UIColor systemBlueColor],
+                        NSParagraphStyleAttributeName: titleStyle,
+                        NSKernAttributeName: @0.2,
+                    }]];
             [attributedMessage appendAttributedString:
                 [[NSAttributedString alloc] initWithString:updateText
                     attributes:@{
@@ -2264,11 +2255,11 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
                 NSKernAttributeName: @0.3,
             };
             [attributedMessage addAttributes:headingAttributes
-                range:NSMakeRange(0, @"更新内容：".length)];
+                range:NSMakeRange(titleLine.length,
+                                  @"更新内容：".length)];
             [attributedMessage addAttributes:headingAttributes
-                range:NSMakeRange(updateText.length,
+                range:NSMakeRange(titleLine.length + updateText.length,
                                   @"按钮说明：".length)];
-            [alert setValue:attributedTitle forKey:@"attributedTitle"];
             [alert setValue:attributedMessage forKey:@"attributedMessage"];
         } @catch (NSException *exception) {
         }
@@ -2279,12 +2270,9 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
             [defaults synchronize];
             strongSelf.versionNoticePresented = NO;
         }]];
-        // 系统标题标签不跟随富文本段落的居中（有正文时靠左），
-        // 呈现前后找到标题标签强制居中，正文左对齐不变。
         void (^centerAlertTitle)(void) = ^{
             @try {
                 [alert.view layoutIfNeeded];
-                LCNPCenterAlertTitleLabel(alert.view, title);
                 LCNPStabilizeAlertBackground(alert.view);
             } @catch (NSException *exception) {
             }
