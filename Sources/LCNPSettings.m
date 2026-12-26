@@ -11375,6 +11375,10 @@ static NSString *LCNPModuleIdentityKey(NSString *name) {
 }
 
 @interface LCNPModulesViewController () <UIDocumentPickerDelegate>
+/// 文件夹子页的相对路径分量（Tweaks 下逐级文件夹名，不带 .disabled）；
+/// nil/空为模块根页。点文件夹推入同类子页，照 LC 原生进文件夹，
+/// 不再只弹内容列表。
+@property (nonatomic, copy) NSArray<NSString *> *folderComponents;
 @property (nonatomic, strong) NSArray<NSDictionary *> *modules;
 @property (nonatomic, assign) BOOL signingModules;
 /// 后台同步进行中标记与合并重跑的完成回调（只在主线程读写）。
@@ -11394,6 +11398,11 @@ static NSString *LCNPModuleIdentityKey(NSString *name) {
     (void (^)(NSArray<NSString *> *syncFailed))completion;
 - (void)startModuleSyncWithCompletions:(NSArray *)completions;
 - (NSArray<NSString *> *)performSyncModuleMirrors;
+- (BOOL)alignModuleFolderContentsNativeURL:(NSURL *)nativeURL
+                                sharedURL:(NSURL *)sharedURL;
+- (BOOL)syncModuleFoldersNativeDirectory:(NSURL *)nativeDirectory
+                        sharedDirectory:(NSURL *)sharedDirectory
+                                   failed:(NSMutableArray<NSString *> *)failed;
 - (BOOL)dedupeSelfModuleAliasesInDirectories:(NSArray<NSURL *> *)directories
                                forcedEnabled:(NSNumber *)forcedEnabled;
 - (void)signModuleFiles:(NSArray<NSURL *> *)files
@@ -11409,7 +11418,9 @@ static NSString *LCNPModuleIdentityKey(NSString *name) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    LCNPApplyNativeTableStyle(self, @"模块");
+    LCNPApplyNativeTableStyle(self,
+        self.folderComponents.count > 0
+            ? self.folderComponents.lastObject : @"模块");
     [self lcnp_installEdgeSwipeBackWithTarget:self
                                        action:@selector(handleModuleBack)];
     UIRefreshControl *refresh = [[UIRefreshControl alloc] init];
@@ -11474,7 +11485,8 @@ static NSString *LCNPModuleIdentityKey(NSString *name) {
                 style:UIBarButtonItemStylePlain
                target:self
                action:@selector(handleModuleBack)];
-    back.accessibilityLabel = @"返回桌面";
+    back.accessibilityLabel =
+        self.folderComponents.count > 0 ? @"返回" : @"返回桌面";
 
     // 图标 28×28 放在 42×34 容器里：左右上下都留内边距，
     // 不挨胶囊描边（34 图标正好顶满胶囊高度、右边贴边）。
@@ -11692,7 +11704,10 @@ static NSString *LCNPModuleIdentityKey(NSString *name) {
                 : name;
             if (directoryIndex == 0) {
                 [nativeBases addObject:base];
-            } else if (![nativeBases containsObject:base]) {
+            } else if (![nativeBases containsObject:base] &&
+                       self.folderComponents.count == 0) {
+                // 根页应用组独有陌生模块不签；文件夹子页双目录
+                // 都签（文件夹可能只在应用组一边）。
                 continue;
             }
             NSNumber *isDirectory = nil;
@@ -12082,7 +12097,9 @@ static NSString *LCNPModuleIdentityKey(NSString *name) {
     if (self.presentedViewController != nil) return;
     UIAlertController *alert = [UIAlertController
         alertControllerWithTitle:@"新建文件夹"
-                         message:@"在 Tweaks 目录里新建文件夹。"
+                         message:self.folderComponents.count > 0
+                             ? @"在此文件夹里新建文件夹。"
+                             : @"在 Tweaks 目录里新建文件夹。"
                   preferredStyle:UIAlertControllerStyleAlert];
     [alert addTextFieldWithConfigurationHandler:^(UITextField *textField) {
         textField.placeholder = @"文件夹名称";
@@ -12100,15 +12117,40 @@ static NSString *LCNPModuleIdentityKey(NSString *name) {
             LCNPShowAlert(weakSelf, @"创建不了", @"文件夹名称不对。");
             return;
         }
-        NSURL *directory = [weakSelf primaryTweakDirectoryURL];
-        NSURL *destination = [directory URLByAppendingPathComponent:name
-                                                        isDirectory:YES];
+        // 双目录一起建：只建原生一边，共享客体那边没有这个
+        // 文件夹，开关/导入都对不齐（数据不同步）。
+        NSArray<NSURL *> *directories = [weakSelf tweakDirectoryURLs];
         NSError *error = nil;
-        BOOL created = directory != nil &&
-            [[NSFileManager defaultManager] createDirectoryAtURL:destination
-                                     withIntermediateDirectories:NO
-                                                      attributes:nil
-                                                           error:&error];
+        BOOL created = directories.count > 0;
+        NSMutableArray<NSURL *> *made = [NSMutableArray array];
+        for (NSURL *directory in directories) {
+            [[NSFileManager defaultManager]
+                createDirectoryAtURL:directory
+         withIntermediateDirectories:YES attributes:nil error:NULL];
+            NSURL *destination = [directory
+                URLByAppendingPathComponent:name isDirectory:YES];
+            NSURL *disabled = [directory URLByAppendingPathComponent:
+                [name stringByAppendingString:@".disabled"]
+                isDirectory:YES];
+            if ([[NSFileManager defaultManager]
+                    fileExistsAtPath:destination.path] ||
+                [[NSFileManager defaultManager]
+                    fileExistsAtPath:disabled.path]) {
+                continue;
+            }
+            NSError *makeError = nil;
+            if ([[NSFileManager defaultManager]
+                    createDirectoryAtURL:destination
+             withIntermediateDirectories:NO
+                              attributes:nil
+                                   error:&makeError]) {
+                [made addObject:destination];
+            } else {
+                created = NO;
+                error = makeError;
+            }
+        }
+        if (made.count == 0) created = NO;
         if (!created) {
             LCNPShowAlert(weakSelf, @"创建失败",
                 error.localizedDescription.length > 0
@@ -12146,7 +12188,30 @@ static NSString *LCNPModuleIdentityKey(NSString *name) {
 /// 应用组副本回补原生目录（自更新/重签恢复）；已在原生目录的
 /// 模块启停/删除仍双目录一起处理。
 - (NSArray<NSURL *> *)tweakDirectoryURLs {
-    return LCNPSettingsTweakDirectoryURLs();
+    NSArray<NSURL *> *roots = LCNPSettingsTweakDirectoryURLs();
+    if (self.folderComponents.count == 0) return roots;
+    // 文件夹子页：双目录各 append 同一相对路径。逐级解析实际
+    // 目录名：停用文件夹带 .disabled 后缀、两边启停可能不一致，
+    // 哪边存在用哪边，都不存在用不带后缀名（导入/新建时创建）。
+    NSMutableArray<NSURL *> *directories = [NSMutableArray array];
+    NSFileManager *fileManager = [NSFileManager defaultManager];
+    for (NSURL *root in roots) {
+        NSURL *directory = root;
+        for (NSString *component in self.folderComponents) {
+            NSURL *enabled = [directory
+                URLByAppendingPathComponent:component isDirectory:YES];
+            NSURL *disabled = [directory URLByAppendingPathComponent:
+                [component stringByAppendingString:@".disabled"]
+                isDirectory:YES];
+            BOOL enabledExists =
+                [fileManager fileExistsAtPath:enabled.path];
+            directory = (!enabledExists &&
+                         [fileManager fileExistsAtPath:disabled.path])
+                ? disabled : enabled;
+        }
+        [directories addObject:directory];
+    }
+    return directories;
 }
 
 /// 照 LC 原生导入（LCTweaksView.startInstallTweak）：落盘后给模块
@@ -12368,6 +12433,18 @@ static NSString *LCNPModuleIdentityKey(NSString *name) {
 /// （开关/签名刚改完文件时尤其重要）。
 - (void)syncModuleMirrorsAsyncWithCompletion:
     (void (^)(NSArray<NSString *> *syncFailed))completion {
+    if (self.folderComponents.count > 0) {
+        // 文件夹子页不单独跑根页镜像同步：文件夹双目录对齐
+        // 由根页 syncModuleFolders 递归处理；子页内启停走
+        // renameModuleAtPath 双目录改名+缺边补齐，导入双写、
+        // 删除双删，当下即对齐。
+        if (completion != nil) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                completion(@[]);
+            });
+        }
+        return;
+    }
     if (![NSThread isMainThread]) {
         dispatch_async(dispatch_get_main_queue(), ^{
             [self syncModuleMirrorsAsyncWithCompletion:completion];
@@ -12713,9 +12790,277 @@ static NSString *LCNPModuleIdentityKey(NSString *name) {
                 }
             }
         }
+        // 文件夹双目录同步（此前完全跳过）：缺边补齐、启停
+        // 对齐、内容递归对齐，失败的进 failed 上报。
+        [self syncModuleFoldersNativeDirectory:nativeDirectory
+                              sharedDirectory:sharedDirectory
+                                         failed:failed];
     } @catch (NSException *exception) {
     }
     return failed;
+}
+
+
+/// 文件夹内容双目录对齐（递归）：同一相对路径两边都要有、
+/// 启停状态一致、内容取较新一份。原生一边有就以原生启停
+/// 为准（原生页开关只改 Documents），原生没有、应用组独有
+/// 的按应用组状态补回原生，绝不删任何一边独有的内容。
+/// 文件夹此前完全不走镜像同步：一边建的文件夹另一边没有、
+/// 一边关了另一边还开着，开关看着没反应、共享客体照样加载。
+- (BOOL)alignModuleFolderContentsNativeURL:(NSURL *)nativeURL
+                                sharedURL:(NSURL *)sharedURL {
+    NSFileManager *fileManager = [NSFileManager defaultManager];
+    BOOL ok = YES;
+    for (NSURL *directory in @[nativeURL, sharedURL]) {
+        if (![fileManager createDirectoryAtURL:directory
+                   withIntermediateDirectories:YES
+                                    attributes:nil error:NULL] &&
+            ![fileManager fileExistsAtPath:directory.path]) {
+            ok = NO;
+        }
+    }
+    if (!ok) return NO;
+    // base -> 实际名（同名启停两份都在时先记启用份，停用份
+    // 在下面合并后清掉，不让两份并存把状态搅乱）。
+    NSMutableDictionary<NSString *, NSString *> *nativeByBase =
+        [NSMutableDictionary dictionary];
+    NSMutableDictionary<NSString *, NSString *> *sharedByBase =
+        [NSMutableDictionary dictionary];
+    NSArray<NSMutableDictionary *> *maps = @[nativeByBase, sharedByBase];
+    NSArray<NSURL *> *directories = @[nativeURL, sharedURL];
+    for (NSUInteger index = 0; index < 2; index++) {
+        NSArray<NSURL *> *entries = [fileManager
+            contentsOfDirectoryAtURL:directories[index]
+          includingPropertiesForKeys:nil options:0 error:NULL];
+        for (NSURL *entry in entries) {
+            NSString *name = entry.lastPathComponent;
+            if ([name hasPrefix:@".lc-sign-"] ||
+                [name hasPrefix:@".lc-sync-"]) continue;
+            NSString *base = LCNPModuleBaseName(name);
+            NSString *existing = maps[index][base];
+            if (existing == nil ||
+                ([existing hasSuffix:@".disabled"] &&
+                 ![name hasSuffix:@".disabled"])) {
+                maps[index][base] = name;
+            }
+        }
+    }
+    NSMutableSet<NSString *> *bases =
+        [NSMutableSet setWithArray:nativeByBase.allKeys];
+    [bases addObjectsFromArray:sharedByBase.allKeys];
+    for (NSString *base in bases) {
+        NSString *nativeName = nativeByBase[base];
+        NSString *sharedName = sharedByBase[base];
+        BOOL targetEnabled = nativeName != nil
+            ? ![nativeName hasSuffix:@".disabled"]
+            : ![sharedName hasSuffix:@".disabled"];
+        NSString *targetName = targetEnabled
+            ? base : [base stringByAppendingString:@".disabled"];
+        // 先把两边各自的同名另一启停残留并入目标名再清掉。
+        for (NSUInteger index = 0; index < 2; index++) {
+            NSString *wrongName = targetEnabled
+                ? [base stringByAppendingString:@".disabled"] : base;
+            NSURL *wrong = [directories[index]
+                URLByAppendingPathComponent:wrongName];
+            NSURL *target = [directories[index]
+                URLByAppendingPathComponent:targetName];
+            BOOL wrongIsDirectory = NO;
+            if (![fileManager fileExistsAtPath:wrong.path
+                                   isDirectory:&wrongIsDirectory]) {
+                continue;
+            }
+            if (![fileManager fileExistsAtPath:target.path]) {
+                if (![fileManager moveItemAtURL:wrong toURL:target
+                                          error:NULL]) {
+                    ok = NO;
+                }
+                continue;
+            }
+            // 两份并存：文件夹把残留内容并进目标份后删残留；
+            // 文件/framework 以目标状态那份为准删残留。
+            BOOL targetIsDirectory = NO;
+            [fileManager fileExistsAtPath:target.path
+                              isDirectory:&targetIsDirectory];
+            if (wrongIsDirectory && targetIsDirectory &&
+                ![base.lowercaseString hasSuffix:@".framework"]) {
+                if (![self alignModuleFolderContentsNativeURL:target
+                                                    sharedURL:wrong]) {
+                    ok = NO;
+                    continue;
+                }
+            }
+            if (![fileManager removeItemAtURL:wrong error:NULL]) {
+                ok = NO;
+            }
+        }
+        NSURL *nativeTarget =
+            [nativeURL URLByAppendingPathComponent:targetName];
+        NSURL *sharedTarget =
+            [sharedURL URLByAppendingPathComponent:targetName];
+        BOOL nativeExists =
+            [fileManager fileExistsAtPath:nativeTarget.path];
+        BOOL sharedExists =
+            [fileManager fileExistsAtPath:sharedTarget.path];
+        if (!nativeExists && !sharedExists) { ok = NO; continue; }
+        if (!nativeExists || !sharedExists) {
+            NSURL *source = nativeExists ? nativeTarget : sharedTarget;
+            NSURL *destinationDirectory =
+                nativeExists ? sharedURL : nativeURL;
+            if (![self replaceModuleMirrorFromURL:source
+                                      toDirectory:destinationDirectory
+                                             name:targetName
+                                          oldName:nil]) {
+                ok = NO;
+                continue;
+            }
+            nativeExists = sharedExists = YES;
+        }
+        BOOL nativeIsDirectory = NO, sharedIsDirectory = NO;
+        [fileManager fileExistsAtPath:nativeTarget.path
+                          isDirectory:&nativeIsDirectory];
+        [fileManager fileExistsAtPath:sharedTarget.path
+                          isDirectory:&sharedIsDirectory];
+        if (nativeIsDirectory != sharedIsDirectory) { ok = NO; continue; }
+        if (nativeIsDirectory &&
+            ![base.lowercaseString hasSuffix:@".framework"]) {
+            if (![self alignModuleFolderContentsNativeURL:nativeTarget
+                                                sharedURL:sharedTarget]) {
+                ok = NO;
+            }
+            continue;
+        }
+        if (![self moduleContentEqualAtURL:nativeTarget
+                                    andURL:sharedTarget]) {
+            NSDate *nativeDate = [fileManager
+                attributesOfItemAtPath:nativeTarget.path error:NULL]
+                [NSFileModificationDate];
+            NSDate *sharedDate = [fileManager
+                attributesOfItemAtPath:sharedTarget.path error:NULL]
+                [NSFileModificationDate];
+            BOOL sharedNewer = sharedDate != nil && nativeDate != nil &&
+                [sharedDate compare:nativeDate] == NSOrderedDescending;
+            BOOL synced = sharedNewer
+                ? [self replaceModuleMirrorFromURL:sharedTarget
+                                       toDirectory:nativeURL
+                                              name:targetName oldName:nil]
+                : [self replaceModuleMirrorFromURL:nativeTarget
+                                       toDirectory:sharedURL
+                                              name:targetName oldName:nil];
+            if (!synced) ok = NO;
+        }
+    }
+    return ok;
+}
+
+/// 根目录文件夹同步：双目录文件夹集合取并集，缺哪边补哪边、
+/// 启停以原生为准对齐、内容递归对齐。只处理文件夹，顶层
+/// 模块文件仍走 performSyncModuleMirrors 的原生为准口径。
+- (BOOL)syncModuleFoldersNativeDirectory:(NSURL *)nativeDirectory
+                        sharedDirectory:(NSURL *)sharedDirectory
+                                   failed:(NSMutableArray<NSString *> *)failed {
+    NSFileManager *fileManager = [NSFileManager defaultManager];
+    NSMutableSet<NSString *> *bases = [NSMutableSet set];
+    for (NSURL *directory in @[nativeDirectory, sharedDirectory]) {
+        NSArray<NSURL *> *entries = [fileManager
+            contentsOfDirectoryAtURL:directory
+          includingPropertiesForKeys:@[NSURLIsDirectoryKey]
+                             options:0 error:NULL];
+        for (NSURL *entry in entries) {
+            NSString *name = entry.lastPathComponent;
+            if ([name hasPrefix:@".lc-sign-"] ||
+                [name hasPrefix:@".lc-sync-"]) continue;
+            NSNumber *isDirectory = nil;
+            [entry getResourceValue:&isDirectory
+                             forKey:NSURLIsDirectoryKey error:NULL];
+            NSString *base = LCNPModuleBaseName(name);
+            if ([isDirectory boolValue] &&
+                ![base.lowercaseString hasSuffix:@".framework"]) {
+                [bases addObject:base];
+            }
+        }
+    }
+    BOOL ok = YES;
+    for (NSString *base in bases) {
+        // 复用内容对齐的单项口径：把两根目录当父目录对齐这个
+        // 文件夹本身（状态/缺失/内容），其余顶层文件不碰——
+        // 这里只借 align 处理同名文件夹，做法是临时只对齐该项：
+        // 先定目标状态（原生有以原生为准），两边改名/补齐，
+        // 再递归对齐内容。
+        NSString *nativeName = nil, *sharedName = nil;
+        for (NSString *candidate in @[base,
+                [base stringByAppendingString:@".disabled"]]) {
+            if (nativeName == nil &&
+                [fileManager fileExistsAtPath:
+                    [nativeDirectory URLByAppendingPathComponent:candidate].path]) {
+                nativeName = candidate;
+            }
+            if (sharedName == nil &&
+                [fileManager fileExistsAtPath:
+                    [sharedDirectory URLByAppendingPathComponent:candidate].path]) {
+                sharedName = candidate;
+            }
+        }
+        if (nativeName == nil && sharedName == nil) continue;
+        BOOL targetEnabled = nativeName != nil
+            ? ![nativeName hasSuffix:@".disabled"]
+            : ![sharedName hasSuffix:@".disabled"];
+        NSString *targetName = targetEnabled
+            ? base : [base stringByAppendingString:@".disabled"];
+        BOOL folderOK = YES;
+        NSArray<NSURL *> *directories = @[nativeDirectory, sharedDirectory];
+        NSArray *names = @[nativeName ?: [NSNull null],
+                           sharedName ?: [NSNull null]];
+        for (NSUInteger index = 0; index < 2; index++) {
+            id nameObject = names[index];
+            if (![nameObject isKindOfClass:[NSString class]]) continue;
+            NSString *name = nameObject;
+            if ([name isEqualToString:targetName]) continue;
+            NSURL *from = [directories[index]
+                URLByAppendingPathComponent:name];
+            NSURL *to = [directories[index]
+                URLByAppendingPathComponent:targetName];
+            if ([fileManager fileExistsAtPath:to.path]) {
+                // 同边启停两份并存：内容并进目标份后删旧份。
+                if (![self alignModuleFolderContentsNativeURL:to
+                                                    sharedURL:from] ||
+                    ![fileManager removeItemAtURL:from error:NULL]) {
+                    folderOK = NO;
+                }
+            } else if (![fileManager moveItemAtURL:from toURL:to
+                                             error:NULL]) {
+                folderOK = NO;
+            }
+        }
+        NSURL *nativeFolder =
+            [nativeDirectory URLByAppendingPathComponent:targetName];
+        NSURL *sharedFolder =
+            [sharedDirectory URLByAppendingPathComponent:targetName];
+        BOOL nativeExists =
+            [fileManager fileExistsAtPath:nativeFolder.path];
+        BOOL sharedExists =
+            [fileManager fileExistsAtPath:sharedFolder.path];
+        if (!nativeExists || !sharedExists) {
+            NSURL *source = nativeExists ? nativeFolder : sharedFolder;
+            NSURL *destinationDirectory =
+                nativeExists ? sharedDirectory : nativeDirectory;
+            if ((nativeExists || sharedExists) &&
+                ![self replaceModuleMirrorFromURL:source
+                                      toDirectory:destinationDirectory
+                                             name:targetName oldName:nil]) {
+                folderOK = NO;
+            }
+        }
+        if (folderOK &&
+            ![self alignModuleFolderContentsNativeURL:nativeFolder
+                                            sharedURL:sharedFolder]) {
+            folderOK = NO;
+        }
+        if (!folderOK) {
+            ok = NO;
+            if (![failed containsObject:base]) [failed addObject:base];
+        }
+    }
+    return ok;
 }
 
 - (void)reloadModules {
@@ -12754,9 +13099,11 @@ static NSString *LCNPModuleIdentityKey(NSString *name) {
                                  forKey:NSURLIsDirectoryKey error:NULL];
                 BOOL isFolder = [isDirectory boolValue] &&
                     ![baseName.lowercaseString hasSuffix:@".framework"];
-                // 应用组只合并文件夹；模块文件以原生目录为准，
-                // 应用组副本不进列表、也不影响开关状态。
-                if (directoryIndex > 0 && !isFolder) continue;
+                // 根页应用组只合并文件夹，模块文件以原生目录为准；
+                // 文件夹子页双目录都显示（文件夹可能只在一边，
+                // 只认原生会进文件夹看到空列表），同名去重合并。
+                if (directoryIndex > 0 && !isFolder &&
+                    self.folderComponents.count == 0) continue;
                 if (!isFolder &&
                     ![baseName.lowercaseString hasSuffix:@".dylib"] &&
                     ![baseName.lowercaseString hasSuffix:@".framework"]) {
@@ -12819,7 +13166,12 @@ titleForHeaderInSection:(NSInteger)section {
 - (NSString *)tableView:(UITableView *)tableView
 titleForFooterInSection:(NSInteger)section {
     if (self.modules.count == 0) {
-        return @"没读到 Tweaks 目录里的模块。点右上角 + 导入模块，或回 LC 原生模块页导入。";
+        return self.folderComponents.count > 0
+            ? @"文件夹是空的。点右上角 + 导入模块到此文件夹。"
+            : @"没读到 Tweaks 目录里的模块。点右上角 + 导入模块，或回 LC 原生模块页导入。";
+    }
+    if (self.folderComponents.count > 0) {
+        return @"此文件夹里的模块只会加载到指定使用此文件夹的 App 中。";
     }
     return @"这是全局文件夹，这里的全部模块会被加载到所有 App 中。要为 App 单独加载模块，请新建文件夹。";
 }
@@ -12941,15 +13293,21 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     if (indexPath.row < (NSInteger)self.modules.count &&
         [self.modules[indexPath.row][@"isFolder"] boolValue]) {
-        // 点文件夹只看里面有什么，绝不跳回 LC 原生模块页；
-        // 关闭/启用用行右开关（开关点按不触发行选中跳转）。
+        // 点文件夹照 LC 原生推入文件夹子页（同类页面、相对路径
+        // 加一级），里面可启停/删除/导入/签名/再进子文件夹；
+        // 关闭/启用文件夹本身用行右开关，不触发行选中跳转。
         NSDictionary *folder = self.modules[indexPath.row];
-        NSArray<NSString *> *contents = [[NSFileManager defaultManager]
-            contentsOfDirectoryAtPath:folder[@"path"] error:NULL] ?: @[];
-        NSString *message = contents.count > 0
-            ? [contents componentsJoinedByString:@"\n"]
-            : @"文件夹是空的。";
-        LCNPShowAlert(self, folder[@"name"] ?: @"文件夹", message);
+        NSString *name = folder[@"name"];
+        if (name.length == 0 || [name containsString:@"/"] ||
+            self.navigationController == nil) {
+            return;
+        }
+        LCNPModulesViewController *subpage =
+            [[LCNPModulesViewController alloc] init];
+        subpage.folderComponents =
+            [(self.folderComponents ?: @[]) arrayByAddingObject:name];
+        [self.navigationController pushViewController:subpage
+                                             animated:YES];
     }
 }
 
@@ -13166,9 +13524,49 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
                 lastError = error;
             }
         }
-        // 核实：目标状态文件存在、相反状态不再残留，才算真生效。
+        // 缺边补齐：文件夹/模块只在一边时，只改那一边另一边
+        // 没有副本，共享/私有客体加载状态对不齐、开关像没反应。
+        // 把已落到目标状态的那份复制到缺失的目录（同目标名）。
+        if (anyHandled && lastError == nil) {
+            NSString *targetName = wantEnabled
+                ? baseName
+                : [baseName stringByAppendingString:@".disabled"];
+            NSString *sourcePath = nil;
+            for (NSURL *directory in [self tweakDirectoryURLs]) {
+                NSString *candidate = [directory.path
+                    stringByAppendingPathComponent:targetName];
+                if ([fileManager fileExistsAtPath:candidate]) {
+                    sourcePath = candidate;
+                    break;
+                }
+            }
+            if (sourcePath != nil) {
+                for (NSURL *directory in [self tweakDirectoryURLs]) {
+                    NSString *candidate = [directory.path
+                        stringByAppendingPathComponent:targetName];
+                    if ([fileManager fileExistsAtPath:candidate]) continue;
+                    [fileManager createDirectoryAtPath:directory.path
+                           withIntermediateDirectories:YES
+                                            attributes:nil error:NULL];
+                    NSError *copyError = nil;
+                    if (![fileManager copyItemAtPath:sourcePath
+                                              toPath:candidate
+                                               error:&copyError]) {
+                        lastError = copyError;
+                    }
+                }
+            }
+        }
+        // 核实：每个目录目标状态都在、相反状态不再残留，才算
+        // 真生效（此前只查相反状态，缺边也算成功）。
         BOOL verified = anyHandled && lastError == nil;
         for (NSURL *directory in [self tweakDirectoryURLs]) {
+            NSString *targetName = wantEnabled
+                ? baseName
+                : [baseName stringByAppendingString:@".disabled"];
+            NSString *targetPath =
+                [directory.path stringByAppendingPathComponent:targetName];
+            if (![fileManager fileExistsAtPath:targetPath]) verified = NO;
             NSString *wrongName = wantEnabled
                 ? [baseName stringByAppendingString:@".disabled"] : baseName;
             NSString *wrongPath =

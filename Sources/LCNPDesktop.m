@@ -2722,8 +2722,13 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
             [weakSelf selectTab:0];
         };
     }
-    if (self.settingsNavigationController.topViewController !=
-        self.modulesViewController) {
+    if ([self.settingsNavigationController.viewControllers
+            containsObject:self.modulesViewController]) {
+        // 已在栈里（可能正停在文件夹子页）：退回模块根页，
+        // 不重复 push 同一页面（会崩）。
+        [self.settingsNavigationController
+            popToViewController:self.modulesViewController animated:YES];
+    } else {
         [self.settingsNavigationController
             pushViewController:self.modulesViewController animated:YES];
     }
