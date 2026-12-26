@@ -1,5 +1,5 @@
 // LCNPGuest.m
-// LC原生插件（LC-iOSNative）v1.3
+// LC原生插件（LC-iOSNative）
 // 关闭/回桌面：多任务客体发现、缩小回桌面/关闭/恢复，经典客体回首页。
 // 回桌面由悬浮球触发；不再安装上滑手势、home 条或系统手势延后。
 // 私有类与方法全部运行时防御调用，失败降级，绝不崩宿主/客体。
@@ -13,78 +13,19 @@
 #import <QuartzCore/QuartzCore.h>
 #import <AVFoundation/AVFoundation.h>
 
-// 全局玻璃/圆角风格（外观区）：默认开、通透度 50、圆角标准，
-// 与改前观感一致；存值双写应用组+standard，各文件同口径读取。
-static id LCNPStyleStored(NSString *suffix) {
-    NSString *key=[LCNPDefaultsPrefix stringByAppendingString:suffix];
-    id v=[[LCNPEnv pluginDefaults] objectForKey:key];
-    if (![v isKindOfClass:[NSNumber class]])
-        v=[[NSUserDefaults standardUserDefaults] objectForKey:key];
-    return [v isKindOfClass:[NSNumber class]] ? v : nil;
-}
-static BOOL LCNPStyleGlassEnabled(void){
-    id v=LCNPStyleStored(@"appearance.glassEnabled");
-    return v ? [v boolValue] : YES;
-}
-static CGFloat LCNPStyleTransparency(void){
-    id v=LCNPStyleStored(@"appearance.glassTransparency");
-    return v ? LCNPClamp([v doubleValue],0,100) : 50;
-}
-static CGFloat LCNPStyleCorner(CGFloat r){
-    id v=LCNPStyleStored(@"appearance.cornerStyle");
-    NSInteger s=v?[v integerValue]:1;
-    CGFloat f=(s==0?0.72:(s==2?1.32:1.0));
-    return r*f;
-}
-static CGFloat LCNPStyleFontScale(void){
-    id v=LCNPStyleStored(@"appearance.displaySize");
-    NSInteger s=v?[v integerValue]:1;
-    return s==0?0.9:(s==2?1.1:1.0);
-}
+// 悬浮球显隐刷新（原 syncHostGuestVisible: 参数从未被用，
+// 改名说清只是刷新；头文件同步前用分类声明兼容）。
+@interface LCNPFloatingBallManager (LCNPVisibilityRefresh)
+- (void)refreshFloatingBallVisibility;
+@end
 
-// 进应用动画样式：0 原生展开（默认）/ 1 淡入淡出 / 2 关闭。
-// 新键双写应用组+standard；无新键时按旧开关迁移：
-// 原开=原生展开，原关=关闭，旧用户观感不变。
-static NSInteger LCNPLaunchAnimationStyle(void){
-    @try{
-        for(NSUserDefaults *d in @[[LCNPEnv pluginDefaults],
-                                   [NSUserDefaults standardUserDefaults]]){
-            id v=[d objectForKey:@"LCNP.launchAnimation.style"];
-            if([v isKindOfClass:[NSNumber class]]){
-                NSInteger s=[v integerValue];
-                return (s>=0&&s<=2)?s:0;
-            }
-        }
-    }@catch(NSException *e){}
-    return [LCNPSettings launchAnimationEnabled]?0:2;
-}
-
-static UIVisualEffectView *LCNPStyleGlass(UIVisualEffectView *view){
-    if(!view) return view;
-    @try{
-        CGFloat t=LCNPStyleTransparency();
-        if(!LCNPStyleGlassEnabled() || t<50){
-            CGFloat a=!LCNPStyleGlassEnabled()?0.88:(50-t)/50.0*0.45;
-            UIView *o=[[UIView alloc]initWithFrame:view.contentView.bounds];
-            o.tag=9104; o.userInteractionEnabled=NO;
-            o.backgroundColor=[[UIColor systemBackgroundColor]colorWithAlphaComponent:a];
-            o.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
-            [view.contentView insertSubview:o atIndex:0];
-        } else if(t>50){
-            CGFloat f=1.0-(t-50)/50.0*0.6;
-            CGFloat w=0,al=0;
-            if([view.backgroundColor getWhite:&w alpha:&al])
-                view.backgroundColor=[UIColor colorWithWhite:w alpha:al*f];
-            if(view.layer.borderColor){
-                UIColor *bc=[UIColor colorWithCGColor:view.layer.borderColor];
-                CGFloat bw=0,ba=0;
-                if([bc getWhite:&bw alpha:&ba])
-                    view.layer.borderColor=[UIColor colorWithWhite:bw alpha:ba*f].CGColor;
-            }
-        }
-    }@catch(NSException *e){}
-    return view;
-}
+// 全局玻璃/圆角/显示大小/进应用动画样式：统一实现下沉
+// LCNPCommon.m，此处只留同签名 extern 声明兼容（头文件
+// 同步后可删声明）。显示大小套切换卡名称与无快照海报名称。
+extern CGFloat LCNPStyleCorner(CGFloat radius);
+extern CGFloat LCNPStyleFontScale(void);
+extern NSInteger LCNPLaunchAnimationStyle(void);
+extern UIVisualEffectView *LCNPStyleGlass(UIVisualEffectView *view);
 
 static const void *LCNPGuestStateKey = &LCNPGuestStateKey;
 /// 插件自己调 minimizeWindow/closeWindow 的嵌套深度。原生标题栏/灰坞
@@ -171,6 +112,8 @@ static BOOL LCNPSuppressingNativeChrome = NO;
 /// 上次发 playing 信号尝试时间：容器标识缺失发不出时轮询
 /// 重试要节流，免得每轮轮询扫一遍已装应用找标识。
 @property (nonatomic, assign) NSTimeInterval lastVideoResumeAttemptAt;
+/// 标识刷新节流戳：匹配循环里反复 updateIdentifiers 只真刷一次。
+@property (nonatomic, assign) NSTimeInterval lastIdentifiersUpdateAt;
 @end
 
 @implementation LCNPGuestState
@@ -191,6 +134,7 @@ static BOOL LCNPSuppressingNativeChrome = NO;
 #import <AVKit/AVKit.h>
 #import <CoreFoundation/CoreFoundation.h>
 #import <stdlib.h>
+#include <stdatomic.h>
 
 @interface LCNPGuestVideoAutoPause : NSObject
 + (void)startClassic:(BOOL)classic;
@@ -203,7 +147,8 @@ static BOOL LCNPSuppressingNativeChrome = NO;
 static NSHashTable<AVPlayer *> *LCNPTrackedPlayers;
 static NSMapTable<AVPlayer *, NSDictionary *> *LCNPAutoPausedPlayers;
 static NSHashTable<AVPictureInPictureController *> *LCNPTrackedPiPControllers;
-static BOOL LCNPVideoHomePaused = NO;
+// 主线程写、AVPlayer/mpv 钩子任意线程读：原子标志防数据竞争。
+static _Atomic BOOL LCNPVideoHomePaused = NO;
 static BOOL LCNPVideoAutoPauseStarted = NO;
 
 static BOOL LCNPPlayerIsVideo(AVPlayer *player) {
@@ -986,6 +931,14 @@ static struct LCNPMPVRebind LCNPMPVRebinds[] = {
      (void **)&LCNPMPVOriginalLoadConfigFile},
 };
 
+// segname 是 16 字节定长字段，未必 NUL 结尾：定长比较，
+// 绝不 strcmp 读过字段尾。
+static BOOL LCNPMPVSegmentNameEquals(
+    const struct segment_command_64 *segment, const char *name) {
+    return segment != NULL && name != NULL &&
+        strncmp(segment->segname, name, 16) == 0;
+}
+
 // 改写单个镜像里指向 mpv_* 的 GOT 指针。只处理懒/非懒符号指针段，
 // 页改可写失败就跳过该槽位，绝不硬写只读页带崩客体。
 static void LCNPMPVRebindImage(const struct mach_header *header,
@@ -1015,12 +968,15 @@ static void LCNPMPVRebindImage(const struct mach_header *header,
             command->cmdsize >= sizeof(struct segment_command_64)) {
             const struct segment_command_64 *segment =
                 (const struct segment_command_64 *)cursor;
-            if (strcmp(segment->segname, "__LINKEDIT") == 0) {
+            if (LCNPMPVSegmentNameEquals(segment, "__LINKEDIT")) {
                 linkedit = segment;
             }
-        } else if (command->cmd == LC_SYMTAB) {
+        } else if (command->cmd == LC_SYMTAB &&
+                   command->cmdsize >= sizeof(struct symtab_command)) {
             symtab = (const struct symtab_command *)cursor;
-        } else if (command->cmd == LC_DYSYMTAB) {
+        } else if (command->cmd == LC_DYSYMTAB &&
+                   command->cmdsize >=
+                       sizeof(struct dysymtab_command)) {
             dysymtab = (const struct dysymtab_command *)cursor;
         }
         cursor += command->cmdsize;
@@ -1079,6 +1035,14 @@ static void LCNPMPVRebindImage(const struct mach_header *header,
                     type != S_NON_LAZY_SYMBOL_POINTERS) {
                     continue;
                 }
+                // section 必须落在所属 segment 的 vm 范围内，
+                // 布局异常/新变体宁可跳过也不解引用野槽位。
+                if (section->addr < segment->vmaddr ||
+                    section->size >
+                        segment->vmsize -
+                            (section->addr - segment->vmaddr)) {
+                    continue;
+                }
                 size_t count = (size_t)(section->size / sizeof(void *));
                 if ((uint64_t)section->reserved1 + count >
                     dysymtab->nindirectsyms) {
@@ -1096,6 +1060,12 @@ static void LCNPMPVRebindImage(const struct mach_header *header,
                         symbols[symbolIndex].n_un.n_strx;
                     if (nameOffset >= symtab->strsize) continue;
                     const char *name = strings + nameOffset;
+                    // 符号名必须在字符串表内 NUL 结尾，
+                    // 否则 strcmp 会读过表尾。
+                    if (memchr(name, '\0',
+                               symtab->strsize - nameOffset) == NULL) {
+                        continue;
+                    }
                     if (name[0] == '_') name++;
                     for (size_t r = 0;
                          r < sizeof(LCNPMPVRebinds) /
@@ -1104,9 +1074,14 @@ static void LCNPMPVRebindImage(const struct mach_header *header,
                         if (strcmp(name, LCNPMPVRebinds[r].name) != 0) {
                             continue;
                         }
-                        void **slotAddress = (void **)(
-                            (uintptr_t)slide + (uintptr_t)section->addr +
-                            slot * sizeof(void *));
+                        uintptr_t slotRaw =
+                            (uintptr_t)slide +
+                            (uintptr_t)section->addr +
+                            slot * sizeof(void *);
+                        // 槽位指针须对齐，未对齐解引用在 arm64
+                        // 上直接崩，跳过不碰。
+                        if (slotRaw % sizeof(void *) != 0) break;
+                        void **slotAddress = (void **)slotRaw;
                         void *current = *slotAddress;
                         if (current == LCNPMPVRebinds[r].replacement) {
                             break;
@@ -1131,8 +1106,8 @@ static void LCNPMPVRebindImage(const struct mach_header *header,
                             // __DATA_CONST 恢复只读；__DATA 本就可写
                             // （懒绑定槽位 dyld 还要回写），保持可写，
                             // 绝不能改成只读害后续懒绑定写崩。
-                            if (strcmp(segment->segname,
-                                       "__DATA_CONST") == 0) {
+                            if (LCNPMPVSegmentNameEquals(
+                                    segment, "__DATA_CONST")) {
                                 vm_protect(mach_task_self(),
                                            (vm_address_t)page,
                                            (vm_size_t)pageSize, FALSE,
@@ -1641,7 +1616,7 @@ static void LCNPVideoSignalCallback(CFNotificationCenterRef center,
 @property (nonatomic, assign) NSInteger switcherSelectedIndex;
 @property (nonatomic, assign) BOOL switcherPresented;
 @property (nonatomic, assign) CGFloat switcherCardStride;
-@property (nonatomic, assign) NSInteger switcherCardStyle; // 0原生堆叠 1平铺展开 2波浪堆叠
+@property (nonatomic, assign) NSInteger switcherCardStyle; // 0原生堆叠 1平铺展开
 // 丝滑化状态：背景容器单独淡入淡出；上滑关卡的卡不被连续
 // 插值覆盖；点卡放大/回桌面缩回期间防重复触发，代次号让
 // 中途被外部 dismiss 的退出动画 completion 失效不误激活。
@@ -1662,6 +1637,11 @@ static void LCNPVideoSignalCallback(CFNotificationCenterRef center,
 @property (nonatomic, assign) BOOL monitoring;
 @property (nonatomic, strong) UIWindow *classicOverlayWindow;
 @property (nonatomic, assign) BOOL classicReturning;
+/// 回首页已成功发出（等宿主接管）：超时不清 pending。
+@property (nonatomic, assign) BOOL classicReturnIssued;
+/// 客体发现短时缓存：轮询/竖列重建链内不反复全窗递归。
+@property (nonatomic, strong) NSArray<UIViewController *> *discoveredGuestCache;
+@property (nonatomic, assign) NSTimeInterval discoveredGuestCacheAt;
 @property (nonatomic, assign) NSUInteger classicReturnToken;
 @property (nonatomic, weak) LCNPGuestState *lastVisibleState;
 @property (nonatomic, weak) LCNPGuestState *previousState;
@@ -1961,20 +1941,26 @@ static void LCNPKeepAliveStop(void) {
     LCNPKeepAliveTimer = nil;
     LCNPKeepAliveStartedAt = nil;
     LCNPKeepAliveEndBGTask();
-    if (LCNPKeepAlivePlayer == nil) return;
+    // 播放器已没（媒体服务重置等）也不能早退：保存的类别/
+    // otherAudio 判定必须清掉，下次开播重新保存，不恢复旧值。
+    BOOL hadPlayer = LCNPKeepAlivePlayer != nil;
+    BOOL hadSavedCategory = LCNPKeepAliveSavedCategory.length > 0;
     if (LCNPKeepAlivePlayer.isPlaying) [LCNPKeepAlivePlayer stop];
     LCNPKeepAlivePlayer = nil;
     AVAudioSession *session = [AVAudioSession sharedInstance];
     BOOL savedWasPlayback = [LCNPKeepAliveSavedCategory
         isEqualToString:AVAudioSessionCategoryPlayback];
-    if (LCNPKeepAliveSavedCategory.length > 0) {
+    if (hadSavedCategory) {
         [session setCategory:LCNPKeepAliveSavedCategory
                  withOptions:LCNPKeepAliveSavedOptions error:nil];
-        LCNPKeepAliveSavedCategory = nil;
     }
+    LCNPKeepAliveSavedCategory = nil;
+    LCNPKeepAliveSavedOptions = 0;
     // 进后台前类别已是 Playback 的（客体自己在放音乐/视频），
     // 不 deactivate，免得回前台把客体自己的播放一起掐了。
-    if (!LCNPKeepAliveOtherAudioWasPlaying &&
+    // 从没开播过（无播放器无保存类别）也不 deactivate 误伤。
+    if ((hadPlayer || hadSavedCategory) &&
+        !LCNPKeepAliveOtherAudioWasPlaying &&
         !savedWasPlayback) {
         [session setActive:NO
                withOptions:
@@ -2196,7 +2182,13 @@ static void LCNPKeepAliveScheduleRetries(void) {
                 state.bundleId.length > 0 &&
                 [state.bundleId isEqualToString:app.bundleId];
             if (strongApp) {
-                if (container.length == 0) container = app.dataUUID;
+                // 兜底容器认选中容器，不认默认容器：选了非默认
+                // 容器时客体侧按实际 HOME 容器注册信号名，
+                // 用默认 UUID 拼名暂停/恢复永远对不上。
+                if (container.length == 0) {
+                    container = [LCNPEnv
+                        selectedContainerFolderNameForApp:app];
+                }
                 if (folderName.length == 0) folderName = app.folderName;
             }
         }
@@ -2710,6 +2702,14 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
 }
 
 - (NSArray<UIViewController *> *)discoverGuestViewControllers {
+    // 短时缓存（0.25 秒）：一轮轮询里 pollTick/orderedSwitcherStates/
+    // 竖列重建链会连着发现多次，全窗 VC+视图递归只真扫一次；
+    // 客体新出现最多晚 0.25 秒被发现，轮询 2 秒一轮不受影响。
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if (self.discoveredGuestCache != nil &&
+        now - self.discoveredGuestCacheAt < 0.25) {
+        return self.discoveredGuestCache;
+    }
     NSMutableArray<UIViewController *> *bucket = [NSMutableArray array];
     if ([self decoratedViewControllerClass] == Nil) return bucket;
     @try {
@@ -2720,7 +2720,9 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
         }
     } @catch (NSException *exception) {
     }
-    return bucket;
+    self.discoveredGuestCache = [bucket copy];
+    self.discoveredGuestCacheAt = now;
+    return self.discoveredGuestCache;
 }
 
 - (BOOL)isGuestViewVisible:(UIView *)view {
@@ -2845,6 +2847,12 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
 - (void)updateIdentifiersForState:(LCNPGuestState *)state {
     UIViewController *viewController = state.guestViewController;
     if (viewController == nil) return;
+    // 节流：匹配判定（hasStrongConflict/matchesApp/宽松/歧义）
+    // 每对都调这里，一轮循环内只真刷一次 KVC/私有方法，
+    // 其余读已刷字段；0.3 秒后下轮匹配自然再刷。
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if (now - state.lastIdentifiersUpdateAt < 0.3) return;
+    state.lastIdentifiersUpdateAt = now;
     @try {
         NSString *title = LCNPStringFromObject(viewController.title);
         if (title.length > 0) state.title = title;
@@ -2916,9 +2924,20 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
 - (void)cleanupDeadStates {
     NSMutableArray<LCNPGuestState *> *alive = [NSMutableArray array];
     for (LCNPGuestState *state in self.states ?: @[]) {
-        if (state.guestView != nil && state.guestViewController != nil) {
-            [alive addObject:state];
+        if (state.guestView == nil ||
+            state.guestViewController == nil) {
+            continue;
         }
+        // 视图已被宿主摘除且不在关闭核实中：原生关闭未走钩子
+        // 的死状态不长期残留（isGuestRunning 不再误报）。
+        // closeRequested 的留给关闭核实流程自己收尾；
+        // 刚启动视图还没挂上时 transitioning/前台可见放行。
+        if (state.guestView.superview == nil &&
+            !state.closeRequested && !state.transitioning &&
+            ![self isStateForegroundVisible:state]) {
+            continue;
+        }
+        [alive addObject:state];
     }
     self.states = alive;
     // 三合一同款：任务关完立刻停保活（省电保护开时），
@@ -3030,7 +3049,7 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
         [[LCNPDesktopManager sharedManager]
             guestVisibilityChanged:anyVisible];
         [[LCNPFloatingBallManager sharedManager]
-            syncHostGuestVisible:anyVisible];
+            refreshFloatingBallVisibility];
     } @catch (NSException *exception) {
     }
 }
@@ -3277,7 +3296,8 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
     name.text = app.effectiveDisplayName.length > 0
         ? app.effectiveDisplayName
         : (state.title.length > 0 ? state.title : @"应用");
-    name.font = [UIFont systemFontOfSize:19.0 weight:UIFontWeightSemibold];
+    name.font = [UIFont systemFontOfSize:19.0 * LCNPStyleFontScale()
+                                   weight:UIFontWeightSemibold];
     name.textColor = [UIColor whiteColor];
     name.textAlignment = NSTextAlignmentCenter;
     name.layer.shadowColor = [UIColor blackColor].CGColor;
@@ -3774,7 +3794,7 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
 // 原生 iOS 上滑停留式切换器：桌面壁纸模糊变亮背景，约屏宽/屏高
 // 72% 的大圆角卡居中左右重叠堆叠，邻卡露边，每卡上方小图标 +
 // 应用名左对齐，底部不放图标排。横滑吸附切换、点卡进入、上滑卡关闭、点空白回
-// 应用页。只列已打开/运行中的客体（含最小化保活），未打开的已安装
+// 桌面。只列已打开/运行中的客体（含最小化保活），未打开的已安装
 // 应用绝不进卡片；已安装列表仅用于给运行客体匹配图标/名称。
 // 预览用客体快照（最小化前截、打开切换器时给前台客体补截，
 // 轮询不定期截），没有快照用桌面绝不放图标海报。
@@ -3902,13 +3922,23 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
 // 同一键）；默认原生堆叠，旧用户无存值即原生。
 - (NSInteger)currentSwitcherCardStyle {
     @try {
-        for (NSUserDefaults *defaults in
-             @[[LCNPEnv pluginDefaults],
-               [NSUserDefaults standardUserDefaults]]) {
+        NSArray<NSUserDefaults *> *allDefaults =
+            @[[LCNPEnv pluginDefaults],
+              [NSUserDefaults standardUserDefaults]];
+        for (NSUserDefaults *defaults in allDefaults) {
             id value = [defaults objectForKey:@"LCNP.switcher.cardStyle"];
             if ([value isKindOfClass:[NSNumber class]]) {
                 NSInteger style = [value integerValue];
-                return (style >= 0 && style <= 2) ? style : 0;
+                if (style == 2) {
+                    // 波浪堆叠已去掉：旧存值迁移回原生堆叠。
+                    for (NSUserDefaults *each in allDefaults) {
+                        [each setInteger:0
+                                  forKey:@"LCNP.switcher.cardStyle"];
+                        [each synchronize];
+                    }
+                    return 0;
+                }
+                return (style == 1) ? 1 : 0;
             }
         }
     } @catch (NSException *exception) {}
@@ -4038,7 +4068,7 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
 /// 就收切换器回桌面。竖列/红点一并同步，不等轮询。
 - (void)refreshSwitcherAfterExternalClose {
     [[LCNPFloatingBallManager sharedManager]
-        syncHostGuestVisible:[self hasVisibleGuestWindow]];
+        refreshFloatingBallVisibility];
     if (!self.switcherPresented) return;
     // 上滑关卡走原地飞走+邻卡滑入，关闭回调期间不整屏重建，
     // 否则飞走动画被打断、剩余卡闪一下重排。
@@ -4148,13 +4178,17 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
         // 桌面先同步盖住 LC 主窗口，客体在底下逐个真关闭，
         // 全程不露 LC 原生列表。
         [[LCNPDesktopManager sharedManager] prepareDesktopForGuestReturn];
+        BOOL anyClosed = NO;
+        BOOL anyVisible = NO;
         for (LCNPGuestState *state in states) {
+            if ([self isStateForegroundVisible:state]) anyVisible = YES;
             state.transitioning = NO;
             state.dismissGeneration += 1;
             state.closeRequested = YES;
             BOOL closed = [self
                 callPluginGuestDismissalSelector:@"closeWindow"
                               onViewController:state.guestViewController];
+            if (closed) anyClosed = YES;
             if (!closed) {
                 // closeWindow 不可用时藏掉兜底，不假装已真关闭进程。
                 state.closeRequested = NO;
@@ -4170,7 +4204,9 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
         self.lastVisibleState = nil;
         self.previousState = nil;
         [[LCNPDesktopManager sharedManager] showDesktopFromFloatingBall];
-        return YES;
+        // 返回值如实：至少一个真发出 closeWindow、或确有可见
+        // 客体被收起才算关了；全是死状态/只隐藏兜底返回 NO。
+        return anyClosed || anyVisible;
     } @catch (NSException *exception) {
         return NO;
     }
@@ -4229,8 +4265,9 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
 // 滑动跟手连续插值：按卡距屏幕中心（以步距为单位）的距离
 // 平滑算 scale/alpha/下沉/zPosition，不再只有选中/非选中
 // 两档。scroll 回调里只做这点算术，不查状态、不截快照。
-// 中心 1.0/1.0，邻卡（距 1）0.945/0.78 下沉 12，更远
-// （距 ≥2）0.927/0.68 下沉 20；近中心段用 smoothstep，
+// 中心 1.0/1.0，邻卡（距 1）按 fx 参数（scaleDrop 0.035→
+// 0.965、alphaDrop 0.10→0.90、下沉 yDrop 6），更远再叠
+// far 档；近中心段用 smoothstep，
 // 拖动过半时两卡此消彼长、层级在中点连续交接。
 - (void)layoutSwitcherCards {
     UIScrollView *scroll = self.switcherScrollView;
@@ -4248,33 +4285,14 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
         CGFloat signedDistance = (CGFloat)card.tag - centerIndex;
         CGFloat distance = fabs(signedDistance);
         if (self.switcherCardStyle == 1) {
-            // 平铺展开：卡不重叠平铺，邻卡只轻微缩小变淡、不下沉。
+            // 平铺展开原排布：卡不重叠平铺，邻卡只轻微
+            // 缩小变淡、不下沉（大哥定：平铺不用改）。
             CGFloat nearFlat = MIN(distance, 1.0);
             CGFloat smoothFlat = nearFlat * nearFlat * (3.0 - 2.0 * nearFlat);
             CGFloat farFlat = MAX(0.0, MIN(distance - 1.0, 1.0));
             CGFloat scaleFlat = 1.0 - 0.06 * smoothFlat - 0.03 * farFlat;
             card.alpha = 1.0 - 0.22 * smoothFlat - 0.10 * farFlat;
             card.transform = CGAffineTransformMakeScale(scaleFlat, scaleFlat);
-            card.layer.zPosition = 100.0 - MIN(distance, 3.0) * 10.0;
-            continue;
-        }
-        if (self.switcherCardStyle == 2) {
-            // 波浪堆叠：卡错落起伏（中心最高、邻卡逐级下沉）、
-            // 带轻微倾斜，滑动时波形跟手连续移动。
-            CGFloat nearWave = MIN(distance, 1.0);
-            CGFloat smoothWave = nearWave * nearWave * (3.0 - 2.0 * nearWave);
-            CGFloat farWave = MAX(0.0, MIN(distance - 1.0, 1.0));
-            CGFloat scaleWave = 1.0 - 0.05 * smoothWave - 0.03 * farWave;
-            card.alpha = 1.0 - 0.18 * smoothWave - 0.10 * farWave;
-            CGFloat waveY = 30.0 * (1.0 - cos(MIN(distance, 2.0) * 1.15)) / 2.0
-                + 8.0 * farWave;
-            CGFloat tilt = MAX(-1.5, MIN(1.5, signedDistance)) * 0.030;
-            CGAffineTransform transformWave =
-                CGAffineTransformMakeScale(scaleWave, scaleWave);
-            transformWave = CGAffineTransformConcat(transformWave,
-                CGAffineTransformMakeRotation(tilt));
-            card.transform = CGAffineTransformConcat(transformWave,
-                CGAffineTransformMakeTranslation(0.0, waveY));
             card.layer.zPosition = 100.0 - MIN(distance, 3.0) * 10.0;
             continue;
         }
@@ -4347,19 +4365,17 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
 
 - (UIImage *)switcherWallpaperImage {
     static UIImage *cachedImage = nil;
-    static NSUInteger cachedLength = 0;
-    static NSUInteger cachedHash = 0;
+    static NSData *cachedData = nil;
     @try {
         NSData *data = [LCNPSettings customWallpaperData];
         if (data.length == 0 || data.length > 16 * 1024 * 1024) {
             cachedImage = nil;
-            cachedLength = 0;
-            cachedHash = 0;
+            cachedData = nil;
             return nil;
         }
-        NSUInteger hash = data.hash;
-        if (cachedImage != nil && cachedLength == data.length &&
-            cachedHash == hash) {
+        // 按数据本体精确比对，不只 length+hash：哈希碰撞或
+        // hash 只取部分内容时换壁纸不能仍显旧图。
+        if (cachedImage != nil && [cachedData isEqualToData:data]) {
             return cachedImage;
         }
         UIImage *image = [LCNPSettings wallpaperImageFromData:data
@@ -4371,8 +4387,7 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
             return nil;
         }
         cachedImage = image;
-        cachedLength = data.length;
-        cachedHash = hash;
+        cachedData = [data copy];
         return image;
     } @catch (NSException *exception) {
         return nil;
@@ -4409,21 +4424,47 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
     if (live == nil) live = state.snapshotView;
     if (live != nil && !CGRectIsEmpty(live.bounds)) {
         [live removeFromSuperview];
-        // 整屏等比缩放（fit）不裁边：旧版 fill 会把左侧内容裁掉。
-        CGFloat scale = MIN(CGRectGetWidth(frame) / CGRectGetWidth(live.bounds),
-                            CGRectGetHeight(frame) / CGRectGetHeight(live.bounds));
-        live.transform = CGAffineTransformMakeScale(scale, scale);
-        live.center = CGPointMake(CGRectGetWidth(frame) / 2.0,
-                                  CGRectGetHeight(frame) / 2.0);
+        if (self.switcherCardStyle == 1) {
+            // 平铺展开原样：整屏等比缩放（fit）居中，不改。
+            CGFloat scale = MIN(CGRectGetWidth(frame) / CGRectGetWidth(live.bounds),
+                                CGRectGetHeight(frame) / CGRectGetHeight(live.bounds));
+            live.transform = CGAffineTransformMakeScale(scale, scale);
+            live.center = CGPointMake(CGRectGetWidth(frame) / 2.0,
+                                      CGRectGetHeight(frame) / 2.0);
+        } else {
+            // 原生堆叠铺满裁切（aspectFill）：横竖同一 scale
+            // 保持原始比例，绝不拉伸变形；比例不一致时顶部
+            // 对齐、横向居中，溢出由 clip 圆角裁掉，无黑边。
+            CGFloat scale = MAX(CGRectGetWidth(frame) / CGRectGetWidth(live.bounds),
+                                CGRectGetHeight(frame) / CGRectGetHeight(live.bounds));
+            live.transform = CGAffineTransformMakeScale(scale, scale);
+            live.center = CGPointMake(CGRectGetWidth(frame) / 2.0,
+                                      CGRectGetHeight(live.bounds) * scale / 2.0);
+        }
         live.userInteractionEnabled = NO;
         [clip addSubview:live];
         return preview;
     }
     UIImage *snapshot = state.snapshotImage;
-    if (snapshot != nil && ![self snapshotImageLooksBlank:snapshot]) {
+    if (snapshot != nil && ![self snapshotImageLooksBlank:snapshot] &&
+        snapshot.size.width > 0 && snapshot.size.height > 0) {
         UIImageView *imageView = [[UIImageView alloc] initWithImage:snapshot];
-        imageView.frame = clip.bounds;
-        imageView.contentMode = UIViewContentModeScaleAspectFit;
+        if (self.switcherCardStyle == 1) {
+            // 平铺展开原样：AspectFit 完整显示，不改。
+            imageView.frame = clip.bounds;
+            imageView.contentMode = UIViewContentModeScaleAspectFit;
+        } else {
+            // 原生堆叠同活快照口径：均匀 scale 铺满、顶部
+            // 对齐横向居中裁切，AspectFill 不拉伸变形。
+            CGFloat scale = MAX(CGRectGetWidth(frame) / snapshot.size.width,
+                                CGRectGetHeight(frame) / snapshot.size.height);
+            CGFloat fillWidth = snapshot.size.width * scale;
+            CGFloat fillHeight = snapshot.size.height * scale;
+            imageView.frame = CGRectMake((CGRectGetWidth(frame) - fillWidth) / 2.0,
+                                         0.0, fillWidth, fillHeight);
+            imageView.contentMode = UIViewContentModeScaleAspectFill;
+            imageView.clipsToBounds = YES;
+        }
         [clip addSubview:imageView];
     }
     return preview;
@@ -4445,7 +4486,6 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
     self.switcherScrollView = nil;
     CGRect bounds = self.switcherWindow.bounds;
     rootView.frame = bounds;
-    UIEdgeInsets safe = self.switcherWindow.safeAreaInsets;
     CGFloat width = CGRectGetWidth(bounds);
     CGFloat height = CGRectGetHeight(bounds);
     BOOL landscape = width > height;
@@ -4505,6 +4545,9 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
         [backdropContainer addSubview:gradientView];
     }
     // 切换卡背景：壁纸强模糊后压暗成深蓝灰，卡片更突出。
+    // 口径注明：切换器背景/卡片圆角是原生切换器观感的有意
+    // 例外，不套全局玻璃/圆角风格（参数不改）；设置文案
+    // 「全局玻璃」范围以桌面与插件界面为准。
     UIVisualEffectView *backdrop = [[UIVisualEffectView alloc]
         initWithEffect:[UIBlurEffect
             effectWithStyle:UIBlurEffectStyleSystemThinMaterialDark]];
@@ -4526,34 +4569,27 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
 
     // 原生比例：卡约屏宽 72%、屏高 72%，整卡屏幕居中（旧版近全高
     // 太大）；图标+名称在卡上方，底部不放图标排。
-    // 切换卡样式：0 原生堆叠（参数一字不改）/ 1 平铺展开 /
-    // 2 波浪堆叠。三套共用数据与点卡展开、上滑关闭逻辑。
+    // 切换卡样式：0 原生堆叠（参数一字不改）/ 1 平铺展开。
+    // 两套共用数据与点卡展开、上滑关闭逻辑。
     self.switcherCardStyle = [self currentSwitcherCardStyle];
     CGFloat cardWidth = landscape
         ? MIN(width * 0.52, height * 1.05)
         : width * 0.76;
-    // 预览本体正好屏宽/屏高 72%（整屏等比、无黑边不裁），
+    // 预览本体正好屏宽/屏高 72%（等比铺满裁切、无黑边不变形），
     // 上方 36pt 是图标+名称行，整组居中。
     CGFloat cardHeight = landscape ? height * 0.82
                                    : 36.0 + height * 0.76;
     CGFloat stride = cardWidth * 0.82;
     if (self.switcherCardStyle == 1) {
-        // 平铺：卡缩小留间隙平铺排布，步距=卡宽+间隙不重叠。
+        // 平铺原小卡：卡缩小留间隙平铺排布，步距=卡宽+间隙
+        // 不重叠（大哥定：平铺不用改，恢复原尺寸）。
         cardWidth = landscape ? MIN(width * 0.40, height * 0.95)
                               : width * 0.62;
         cardHeight = landscape ? height * 0.78
                                : 36.0 + height * 0.62;
         stride = cardWidth + 16.0;
-    } else if (self.switcherCardStyle == 2) {
-        // 波浪：卡略小、步距更小重叠更多，起伏在 layout 里算。
-        cardWidth = landscape ? MIN(width * 0.46, height * 1.00)
-                              : width * 0.68;
-        cardHeight = landscape ? height * 0.80
-                               : 36.0 + height * 0.68;
-        stride = cardWidth * 0.72;
     }
     CGFloat cardTop = (height - cardHeight) / 2.0;
-    (void)safe;
     // 步距小于卡宽形成左右重叠堆叠，邻卡只露边和上方标题。
     self.switcherCardStride = stride;
 
@@ -4667,7 +4703,8 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
     UILabel *nameLabel = [[UILabel alloc] initWithFrame:CGRectMake(
         36.0, 0.0, MAX(40.0, size.width - 44.0), 26.0)];
     nameLabel.text = name;
-    nameLabel.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightSemibold];
+    nameLabel.font = [UIFont systemFontOfSize:15.0 * LCNPStyleFontScale()
+                                   weight:UIFontWeightSemibold];
     nameLabel.textColor = [UIColor whiteColor];
     nameLabel.lineBreakMode = NSLineBreakByTruncatingTail;
     nameLabel.layer.shadowColor = [UIColor blackColor].CGColor;
@@ -4705,6 +4742,8 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
 }
 
 - (void)refreshSwitcherSelectionAnimated:(BOOL)animated {
+    // animated 参数保留调用口径兼容：吸附滚动本身逐帧驱动
+    // 插值，这里恒立即摆正，不再叠一层动画（见下）。
     (void)animated;
     if (!self.switcherPresented || self.switcherStates.count == 0) return;
     NSInteger selected = MAX(0, MIN(self.switcherSelectedIndex,
@@ -4718,7 +4757,7 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
 
 - (void)handleSwitcherBackdropTap {
     if (self.switcherDismissing) return;
-    // 点空白回应用页：有前台客体就收起保活回桌面，已在桌面直接露桌面。
+    // 点空白回桌面：有前台客体就收起保活回桌面，已在桌面直接露桌面。
     UIWindow *window = self.switcherWindow;
     UIScrollView *scroll = self.switcherScrollView;
     UIView *backdrop = self.switcherBackdropView;
@@ -4929,15 +4968,19 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
        shouldReceiveTouch:(UITouch *)touch {
     if ([gestureRecognizer.name isEqualToString:@"LCNPSwitcherBackdropTap"]) {
-        UIView *rootView = self.switcherRootViewController.view;
-        CGPoint rootPoint = [touch locationInView:rootView];
-        (void)rootPoint;
         CGPoint point = [touch locationInView:self.switcherScrollView];
         for (UIView *card in self.switcherScrollView.subviews) {
             if (![card.layer.name isEqualToString:@"LCNPSwitcherCard"]) {
                 continue;
             }
-            if (CGRectContainsPoint(card.frame, point)) return NO;
+            // frame 含 transform 包围盒，邻卡重叠区会误判点卡
+            // 吞掉空白点按；按未变换的 center+bounds 判。
+            CGRect cardRect = CGRectMake(
+                card.center.x - CGRectGetWidth(card.bounds) / 2.0,
+                card.center.y - CGRectGetHeight(card.bounds) / 2.0,
+                CGRectGetWidth(card.bounds),
+                CGRectGetHeight(card.bounds));
+            if (CGRectContainsPoint(cardRect, point)) return NO;
         }
         return YES;
     }
@@ -5151,6 +5194,13 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
         (index >= 0 && index < count) ? self.switcherStates[index] : nil;
     UIView *rootView = self.switcherRootViewController.view;
     if (state == nil || scroll == nil || rootView == nil) {
+        // 边缘路径也要复位：卡片 transform/alpha 与 panning
+        // 标记不清，卡会停在上滑半途的变形状态。
+        if (self.switcherPanningCard == card) {
+            self.switcherPanningCard = nil;
+        }
+        card.alpha = self.switcherPanBaseAlpha;
+        [self layoutSwitcherCards];
         [self closeSwitcherState:state];
         return;
     }
@@ -5254,7 +5304,7 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
             MAX(0, MIN(index, (NSInteger)states.count - 1));
         [strongSelf layoutSwitcherCards];
         [[LCNPFloatingBallManager sharedManager]
-            syncHostGuestVisible:[strongSelf hasVisibleGuestWindow]];
+            refreshFloatingBallVisibility];
     }];
 }
 
@@ -5396,7 +5446,9 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
 - (BOOL)isGuestRunningForApp:(LCNPAppModel *)app {
     @try {
         LCNPGuestState *state = [self stateForApp:app];
-        return state != nil && state.guestView != nil;
+        // 不只看 guestView 非 nil：视图已摘除/进程已退的死
+        // 状态不算运行中（与切换器同一判定）。
+        return state != nil && [self isStateOpenedForSwitcher:state];
     } @catch (NSException *exception) {
         return NO;
     }
@@ -5848,6 +5900,7 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
     self.classicOverlayWindow.hidden = YES;
     self.classicOverlayWindow = nil;
     self.classicReturning = NO;
+    self.classicReturnIssued = NO;
     @try {
         NSUserDefaults *defaults = [LCNPEnv pluginDefaults];
         [defaults removeObjectForKey:[LCNPDefaultsPrefix
@@ -5861,12 +5914,28 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
     }
 }
 
+// 回首页已成功发出、只是宿主接管慢的超时收尾：只撤覆盖层
+// 复位标志，绝不清 pendingHomeDesktop——宿主还没消费它，
+// 清了之后回宿主会露 LC 原生列表而非插件桌面。视频只在
+// 应用仍前台（覆盖层已撤、客体露出来）时恢复，不在后台出声。
+- (void)finishClassicReturnAfterIssuedTimeout {
+    self.classicOverlayWindow.hidden = YES;
+    self.classicOverlayWindow = nil;
+    self.classicReturning = NO;
+    self.classicReturnIssued = NO;
+    if ([UIApplication sharedApplication].applicationState ==
+        UIApplicationStateActive) {
+        [LCNPGuestVideoAutoPause cancelPauseAfterFailedClassicReturn];
+    }
+}
+
 - (BOOL)classicReturnHomeFromFloatingBall {
     if (self.classicReturning) {
         return YES;
     }
     [LCNPGuestVideoAutoPause pauseNow];
     self.classicReturning = YES;
+    self.classicReturnIssued = NO;
     // selected=ui 回宿主后 LC 原生列表必然在底下；先在共享 defaults
     // 记“待露插件桌面”，宿主桌面安装/回前台时消费并锁定显示，
     // 单击回首页最终只露插件桌面，不露原生列表。
@@ -5879,8 +5948,10 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
     }
     self.classicReturnToken += 1;
     NSUInteger returnToken = self.classicReturnToken;
-    // 超时兜底：回首页成功但进程没被接管、或中途卡住时，3 秒后复位标志并撤覆盖层，
-    // 不能让 classicReturning 永久卡死导致悬浮球回桌面失效。用 token 防旧计时误伤新一次。
+    // 超时兜底：3 秒后复位标志并撤覆盖层，不能让
+    // classicReturning 永久卡死导致悬浮球回桌面失效。用 token
+    // 防旧计时误伤新一次。已发出成功与未发出分开收尾：
+    // 未发出才清 pending，已发出保留等宿主消费。
     __weak typeof(self) weakSelfForTimeout = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
@@ -5890,7 +5961,11 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
             !timeoutSelf.classicReturning) {
             return;
         }
-        [timeoutSelf failClassicReturn];
+        if (timeoutSelf.classicReturnIssued) {
+            [timeoutSelf finishClassicReturnAfterIssuedTimeout];
+        } else {
+            [timeoutSelf failClassicReturn];
+        }
     });
     @try {
         UIWindowScene *scene = [LCNPEnv foregroundWindowScene];
@@ -5904,7 +5979,9 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
         }
         if (scene == nil || snapshot == nil) {
             BOOL success = [LCNPEnv returnToHostHome];
-            if (!success) {
+            if (success) {
+                self.classicReturnIssued = YES;
+            } else {
                 [self failClassicReturn];
             }
             return success;
@@ -5956,14 +6033,16 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
                 [strongSelf failClassicReturn];
                 return;
             }
-            // 成功后进程通常被宿主接管；若仍停留，兜底撤掉覆盖层
-            // 并按失败收尾恢复视频（不在前台时 failClassicReturn
-            // 不动视频标记，不会在后台出声）。
+            strongSelf.classicReturnIssued = YES;
+            // 成功后进程通常被宿主接管；若仍停留，兜底撤掉
+            // 覆盖层，但不清 pending（宿主还没消费），视频
+            // 只在仍前台时恢复，不在后台出声。
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
                                          (int64_t)(2.5 * NSEC_PER_SEC)),
                            dispatch_get_main_queue(), ^{
                 if (strongSelf.classicOverlayWindow == overlay) {
-                    [strongSelf failClassicReturn];
+                    [strongSelf
+                        finishClassicReturnAfterIssuedTimeout];
                 }
             });
         }];
@@ -5971,10 +6050,16 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
         self.classicOverlayWindow.hidden = YES;
         self.classicOverlayWindow = nil;
         BOOL success = [LCNPEnv returnToHostHome];
-        if (!success) {
+        if (success) {
+            self.classicReturnIssued = YES;
+        } else {
             [self failClassicReturn];
         }
+        // 返回值与实际发出结果一致，失败不报 YES。
+        return success;
     }
+    // 动画路径：已受理并将发出，成功与否在 completion 里
+    // 按 issued/fail 收尾，此处返回 YES 表示已启动回首页。
     return YES;
 }
 

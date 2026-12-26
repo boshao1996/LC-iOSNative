@@ -11,93 +11,59 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <objc/message.h>
 
-// 全局玻璃/圆角风格（外观区）：默认开、通透度 50、圆角标准，
-// 与改前观感一致；存值双写应用组+standard，各文件同口径读取。
-static id LCNPStyleStored(NSString *suffix) {
-    NSString *key=[LCNPDefaultsPrefix stringByAppendingString:suffix];
-    id v=[[LCNPEnv pluginDefaults] objectForKey:key];
-    if (![v isKindOfClass:[NSNumber class]])
-        v=[[NSUserDefaults standardUserDefaults] objectForKey:key];
-    return [v isKindOfClass:[NSNumber class]] ? v : nil;
-}
-static BOOL LCNPStyleGlassEnabled(void){
-    id v=LCNPStyleStored(@"appearance.glassEnabled");
-    return v ? [v boolValue] : YES;
-}
-static CGFloat LCNPStyleTransparency(void){
-    id v=LCNPStyleStored(@"appearance.glassTransparency");
-    return v ? LCNPClamp([v doubleValue],0,100) : 50;
-}
-static CGFloat LCNPStyleCorner(CGFloat r){
-    id v=LCNPStyleStored(@"appearance.cornerStyle");
-    NSInteger s=v?[v integerValue]:1;
-    CGFloat f=(s==0?0.72:(s==2?1.32:1.0));
-    return r*f;
-}
-static CGFloat LCNPStyleFontScale(void){
-    id v=LCNPStyleStored(@"appearance.displaySize");
-    NSInteger s=v?[v integerValue]:1;
-    return s==0?0.9:(s==2?1.1:1.0);
-}
-static UIColor *LCNPStyleNavBarColor(void){
-    id v=LCNPStyleStored(@"appearance.navBarColor");
-    switch (v ? [v integerValue] : 0) {
-        case 1: return [UIColor systemBlueColor];
-        case 2: return [UIColor systemPurpleColor];
-        case 3: return [UIColor systemPinkColor];
-        case 4: return [UIColor systemGreenColor];
-        case 5: return [UIColor systemOrangeColor];
-        default: return nil;
+// 全局玻璃/圆角风格助手已统一到 LCNPCommon（LCNPStyle* /
+// LCNPLaunchAnimationStyle），本文件不再留本地副本，避免三处
+// 口径漂移。声明在此兜底：Common 头文件若已声明同名函数，
+// 重复 extern 声明无碍；实现必须由 Common 提供（链接期核对）。
+extern id LCNPStyleStored(NSString *suffix);
+extern BOOL LCNPStyleGlassEnabled(void);
+extern CGFloat LCNPStyleTransparency(void);
+extern CGFloat LCNPStyleCorner(CGFloat radius);
+extern CGFloat LCNPStyleFontScale(void);
+extern UIColor *LCNPStyleNavBarColor(void);
+extern CGFloat LCNPStyleAnimationSpeedFactor(void);
+extern NSInteger LCNPLaunchAnimationStyle(void);
+extern UIVisualEffectView *LCNPStyleGlass(UIVisualEffectView *view);
+
+/// 常驻玻璃视图重套样式（Dock/搜索胶囊/搜索层/逃生胶囊进程内
+/// 只建一次，改全局玻璃/通透度/圆角后靠这里即时跟随）。
+/// 重套前先摘旧的 tag 9104 通透度遮罩、把底色/描边复位到
+/// 创建时的基准值，再调 LCNPStyleGlass——无论 Common 版
+/// StyleGlass 是否自带幂等，这里都不会遮罩叠加、alpha 叠乘。
+/// baseBackgroundAlpha < 0 表示底色 clear（搜索层 backdrop）。
+static void LCNPReapplyGlassStyle(UIVisualEffectView *view,
+                                  CGFloat baseCornerRadius,
+                                  CGFloat baseBackgroundAlpha,
+                                  BOOL hasBorder) {
+    if (view == nil) return;
+    @try {
+        for (UIView *subview in [view.contentView.subviews copy]) {
+            if (subview.tag == 9104) [subview removeFromSuperview];
+        }
+        view.backgroundColor = baseBackgroundAlpha < 0.0
+            ? [UIColor clearColor]
+            : [UIColor colorWithWhite:1.0 alpha:baseBackgroundAlpha];
+        if (hasBorder) {
+            view.layer.borderWidth = 0.75;
+            view.layer.borderColor =
+                [UIColor colorWithWhite:1.0 alpha:0.75].CGColor;
+        } else {
+            view.layer.borderWidth = 0.0;
+            view.layer.borderColor = nil;
+        }
+        CGFloat radius = LCNPStyleCorner(baseCornerRadius);
+        view.layer.cornerRadius = radius;
+        view.layer.cornerCurve = kCACornerCurveContinuous;
+        // 玻璃视图内部高光/亮边圆角由 glassCornerRadius 驱动
+        // （Common 私有属性），KVC 同步，取不到也不影响外框圆角。
+        @try {
+            [view setValue:@(radius) forKey:@"glassCornerRadius"];
+        } @catch (NSException *exception) {
+        }
+        [view setNeedsLayout];
+        LCNPStyleGlass(view);
+    } @catch (NSException *exception) {
     }
-}
-static CGFloat LCNPStyleAnimationSpeedFactor(void){
-    id v=LCNPStyleStored(@"appearance.animationSpeed");
-    NSInteger i=v?[v integerValue]:1;
-    return i==0 ? 0.8 : (i==2 ? 1.25 : 1.0);
-}
-
-// 进应用动画样式：0 原生展开（默认）/ 1 淡入淡出 / 2 关闭。
-// 新键双写应用组+standard；无新键时按旧开关迁移：
-// 原开=原生展开，原关=关闭，旧用户观感不变。
-static NSInteger LCNPLaunchAnimationStyle(void){
-    @try{
-        for(NSUserDefaults *d in @[[LCNPEnv pluginDefaults],
-                                   [NSUserDefaults standardUserDefaults]]){
-            id v=[d objectForKey:@"LCNP.launchAnimation.style"];
-            if([v isKindOfClass:[NSNumber class]]){
-                NSInteger s=[v integerValue];
-                return (s>=0&&s<=2)?s:0;
-            }
-        }
-    }@catch(NSException *e){}
-    return [LCNPSettings launchAnimationEnabled]?0:2;
-}
-
-static UIVisualEffectView *LCNPStyleGlass(UIVisualEffectView *view){
-    if(!view) return view;
-    @try{
-        CGFloat t=LCNPStyleTransparency();
-        if(!LCNPStyleGlassEnabled() || t<50){
-            CGFloat a=!LCNPStyleGlassEnabled()?0.88:(50-t)/50.0*0.45;
-            UIView *o=[[UIView alloc]initWithFrame:view.contentView.bounds];
-            o.tag=9104; o.userInteractionEnabled=NO;
-            o.backgroundColor=[[UIColor systemBackgroundColor]colorWithAlphaComponent:a];
-            o.autoresizingMask=UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight;
-            [view.contentView insertSubview:o atIndex:0];
-        } else if(t>50){
-            CGFloat f=1.0-(t-50)/50.0*0.6;
-            CGFloat w=0,al=0;
-            if([view.backgroundColor getWhite:&w alpha:&al])
-                view.backgroundColor=[UIColor colorWithWhite:w alpha:al*f];
-            if(view.layer.borderColor){
-                UIColor *bc=[UIColor colorWithCGColor:view.layer.borderColor];
-                CGFloat bw=0,ba=0;
-                if([bc getWhite:&bw alpha:&ba])
-                    view.layer.borderColor=[UIColor colorWithWhite:bw alpha:ba*f].CGColor;
-            }
-        }
-    }@catch(NSException *e){}
-    return view;
 }
 
 /// 商店单行转交桥（实现在 LCNPSourceBox.m）：桌面点按暂停/续传
@@ -130,57 +96,6 @@ static void LCNPCenterAlertTitleLabel(UIView *view, NSString *title) {
     for (UIView *subview in view.subviews) {
         LCNPCenterAlertTitleLabel(subview, title);
     }
-}
-
-/// 长文弹窗别太透：系统毛玻璃在亮色桌面上会让正文发虚，
-/// 在弹窗卡片内容层最底下垫一层接近不透明的系统底色，
-/// 只留一点透感，深浅模式都跟随系统。找不到卡片层就
-/// 什么都不做，照常弹出，绝不影响弹窗本身。
-static UILabel *LCNPFindAlertTitleLabel(UIView *view, NSString *title) {
-    if (view == nil || title.length == 0) return nil;
-    if ([view isKindOfClass:[UILabel class]] &&
-        [((UILabel *)view).text isEqualToString:title]) {
-        return (UILabel *)view;
-    }
-    for (UIView *subview in view.subviews) {
-        UILabel *found = LCNPFindAlertTitleLabel(subview, title);
-        if (found != nil) return found;
-    }
-    return nil;
-}
-
-static const NSInteger LCNPAlertBackingTag = 9103;
-
-static void LCNPApplyAlertReadableBacking(UIView *root, NSString *title) {
-    UILabel *titleLabel = LCNPFindAlertTitleLabel(root, title);
-    if (titleLabel == nil) return;
-    // 从标题往上找最外层卡片大小的祖先（弹窗卡宽约 270~320，
-    // 全屏压暗层比这宽，不会误垫到整屏）。
-    UIView *card = nil;
-    for (UIView *view = titleLabel; view != nil; view = view.superview) {
-        CGFloat width = CGRectGetWidth(view.bounds);
-        CGFloat height = CGRectGetHeight(view.bounds);
-        if (width >= 220.0 && width <= 340.0 && height >= 120.0) {
-            card = view;
-        }
-        if (view == root) break;
-    }
-    if (card == nil) return;
-    UIView *backing = [card viewWithTag:LCNPAlertBackingTag];
-    if (backing == nil || backing.superview != card) {
-        backing = [[UIView alloc] initWithFrame:card.bounds];
-        backing.tag = LCNPAlertBackingTag;
-        backing.userInteractionEnabled = NO;
-        backing.autoresizingMask = UIViewAutoresizingFlexibleWidth |
-                                   UIViewAutoresizingFlexibleHeight;
-        [card insertSubview:backing atIndex:0];
-    }
-    backing.frame = card.bounds;
-    backing.backgroundColor = [[UIColor systemBackgroundColor]
-        colorWithAlphaComponent:0.94];
-    backing.layer.cornerRadius = MAX(card.layer.cornerRadius, 24.0);
-    backing.clipsToBounds = YES;
-    [card sendSubviewToBack:backing];
 }
 
 /// 弹窗别太透：系统毛玻璃底上叠一层半实底色，字看得清，
@@ -353,8 +268,11 @@ static void LCNPSaveCustomOrderNames(NSArray<NSString *> *names) {
 
 /// 按自定义排序重排：存过的按存的顺序（已隐藏/已卸载的跳过但保留记录），
 /// 没存过的新应用按扫描顺序追加末尾。没存过任何排序时原样返回。
+/// aliases：存档排序名 -> 当前显示代表名（文件夹存档代表被
+/// 隐藏时由临时代表占原槽位，排序记录本身不改写）。
 static NSArray<LCNPAppModel *> *LCNPAppsInCustomOrder(
-    NSArray<LCNPAppModel *> *apps) {
+    NSArray<LCNPAppModel *> *apps,
+    NSDictionary<NSString *, NSString *> *aliases) {
     NSArray<NSString *> *order = LCNPCustomOrderFolderNames();
     if (order.count == 0 || apps.count == 0) {
         return apps ?: @[];
@@ -369,10 +287,14 @@ static NSArray<LCNPAppModel *> *LCNPAppsInCustomOrder(
     NSMutableArray<LCNPAppModel *> *result = [NSMutableArray array];
     NSMutableSet<NSString *> *used = [NSMutableSet set];
     for (NSString *folderName in order) {
-        LCNPAppModel *app = byFolder[folderName];
-        if (app != nil && ![used containsObject:folderName]) {
+        LCNPAppModel *app = byFolder[folderName]
+            ?: byFolder[aliases[folderName] ?: @""];
+        if (app != nil &&
+            ![used containsObject:app.folderName ?: @""]) {
             [result addObject:app];
-            [used addObject:folderName];
+            if (app.folderName.length > 0) {
+                [used addObject:app.folderName];
+            }
         }
     }
     for (LCNPAppModel *app in apps) {
@@ -1055,9 +977,14 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
         sampleApp = self.folderMembers.firstObject;
     }
     if (outKey != NULL) {
-        *outKey = [NSString stringWithFormat:@"%@|%@|%.0f",
+        // 键含版本/build/安装时间：应用更新换图标后旧色失效，
+        // 不与桌面新图标串色（与磁盘图标缓存口径一致）。
+        *outKey = [NSString stringWithFormat:@"%@|%@|%.0f|%@|%@|%.0f",
             sampleApp.folderName ?: @"", sampleApp.bundleId ?: @"",
-            sampleApp.customIconVersion];
+            sampleApp.customIconVersion,
+            sampleApp.versionString ?: @"",
+            sampleApp.buildVersion ?: @"",
+            sampleApp.installationDate.timeIntervalSince1970];
     }
     if (sampleApp.isPluginPseudoApp) {
         return sampleApp.customIconImage ?: [sampleApp cachedIconImage];
@@ -1685,7 +1612,11 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
      UITextFieldDelegate, UIGestureRecognizerDelegate,
      PHPickerViewControllerDelegate>
 @property (nonatomic, strong) NSArray<LCNPAppModel *> *apps;
+/// 内部重排入口：输入是现有 allApps（不含未显示隐藏应用），
+/// 保留上一份 hiddenApps。扫描刷新必须走 fromScan:YES，
+/// 以扫描名单为准整体替换隐藏名单（外部删/取消隐藏不留幽灵）。
 - (void)applyApps:(NSArray<LCNPAppModel *> *)apps;
+- (void)applyApps:(NSArray<LCNPAppModel *> *)apps fromScan:(BOOL)fromScan;
 - (void)rebuildDock;
 - (CGRect)iconFrameForApp:(LCNPAppModel *)app;
 - (CGRect)dockFrameInWindow;
@@ -1728,7 +1659,9 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
 @property (nonatomic, strong) UIButton *searchCancelButton;
 @property (nonatomic, strong) UITableView *searchTableView;
 @property (nonatomic, strong) NSArray<LCNPAppModel *> *searchResults;
-@property (nonatomic, strong) NSMutableDictionary<NSString *, UIImage *> *thumbnailCache;
+/// 搜索缩略图缓存：NSCache 封顶，键含版本/build/安装时间，
+/// 应用更新换图标后旧图自然失效（见 thumbnailForApp）。
+@property (nonatomic, strong) NSCache<NSString *, UIImage *> *thumbnailCache;
 @property (nonatomic, strong) UIView *launchCloneView;
 @property (nonatomic, assign) BOOL launching;
 @property (nonatomic, assign) BOOL versionNoticePresented;
@@ -1784,6 +1717,13 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
 /// 要不要重算桌面名单（关 Dock 时四菜单回桌面、开时回 Dock），
 /// 只重建网格用的是旧名单，四菜单会一直被藏着。
 @property (nonatomic, strong) NSNumber *appliedDockEnabled;
+/// applyModuleSettings 分流状态：上次已应用的「非通透度」设置
+/// 签名与通透度值。只有通透度在变（滑杆拖动）时走轻量路径
+/// + 合并重建，其余变化照旧整桌面重建。
+@property (nonatomic, copy) NSString *appliedModuleSettingsSignature;
+@property (nonatomic, assign) CGFloat appliedGlassTransparency;
+@property (nonatomic, assign) BOOL hasAppliedModuleSettings;
+@property (nonatomic, assign) NSUInteger moduleSettingsRebuildToken;
 @property (nonatomic, strong) UIView *folderOverlayView;
 @property (nonatomic, weak) UIView *folderOverlayContentView;
 @property (nonatomic, weak) UIView *folderOverlayBackdropView;
@@ -1855,6 +1795,21 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
 - (void)computeAvailableUpdateBadges;
 - (void)openFolderForIconView:(LCNPAppIconView *)iconView;
 - (void)applyModuleSettings;
+/// 常驻玻璃视图（Dock/搜索胶囊/搜索层/搜索框）重套当前
+/// 全局玻璃/通透度/圆角，设置变更即时跟随不重建整桌面。
+- (void)reapplyResidentGlassStyle;
+/// 文件夹打开面板内全部图标格（递归收集，成员格在深层）。
+- (NSArray<LCNPAppIconView *> *)folderOverlayIconViews;
+/// 代表变更/解散时把自定义排序里的旧代表名换成新代表名，
+/// 文件夹不跳到桌面尾部（与 dockOrder 同步口径一致）。
+- (void)replaceCustomOrderName:(NSString *)oldName
+                      withName:(NSString *)newName;
+/// 文件夹存档键解析：显示代表可能是临时代表（存档代表被
+/// 隐藏时），文件夹名/解散/移出成员按存档键操作不落空。
+- (NSString *)folderKeyForApp:(LCNPAppModel *)app;
+/// 直接进/关动画冷启动防重入：launching 标记的超时清除
+/// （客体可见回桌面时 clearLaunchVisuals 也会清）。
+- (void)scheduleLaunchGuardTimeoutForToken:(NSUInteger)token;
 /// 长按图标全程处理（菜单 / 拖进编辑）。
 - (void)handleIconLongPress:(LCNPAppIconView *)iconView
                  recognizer:(UIGestureRecognizer *)recognizer;
@@ -1999,7 +1954,8 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
     } @catch (NSException *exception) {}
 }
 - (NSString *)folderDisplayNameForApp:(LCNPAppModel *)app {
-    NSString *name = [self folderNamesMap][app.folderName ?: @""];
+    // 临时代表（存档代表被隐藏）按存档键查名，不丢自定义名。
+    NSString *name = [self folderNamesMap][[self folderKeyForApp:app]];
     return name.length > 0 ? name : @"文件夹";
 }
 - (void)setFolderDisplayName:(NSString *)name
@@ -2055,7 +2011,8 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
 - (void)commitFolderTitleField:(UITextField *)field {
     LCNPAppModel *folder = self.folderOverlayIconView.app;
     if (folder == nil || field != self.folderTitleField) return;
-    [self setFolderDisplayName:field.text forKey:folder.folderName];
+    [self setFolderDisplayName:field.text
+                        forKey:[self folderKeyForApp:folder]];
     field.text = [self folderDisplayNameForApp:folder];
     [self refreshFolderDisplayNameForApp:folder];
 }
@@ -2078,7 +2035,7 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
     [alert addAction:[UIAlertAction actionWithTitle:@"好"
         style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
         [weakSelf setFolderDisplayName:alert.textFields.firstObject.text
-                                forKey:app.folderName];
+                                forKey:[weakSelf folderKeyForApp:app]];
         [weakSelf refreshFolderDisplayNameForApp:app];
     }]];
     [self presentViewController:alert animated:YES completion:^{
@@ -2128,7 +2085,8 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
     self.dockIconViews = [NSMutableArray array];
     self.blobLayers = [NSMutableArray array];
     self.searchResults = @[];
-    self.thumbnailCache = [NSMutableDictionary dictionary];
+    self.thumbnailCache = [[NSCache alloc] init];
+    self.thumbnailCache.countLimit = 200;
     self.lastLayoutSize = CGSizeZero;
     self.needsRebuild = YES;
 
@@ -2225,9 +2183,9 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
         NSString *updateText =
             @"更新内容：\n"
             @"• 设置焕新一套统管，原生诸项同源同数。\n"
-            @"• 外观统一打理，深浅背景玻璃圆角随心。\n"
-            @"• 多任务管理添新，切换卡三式任选。\n"
-            @"• 进应用过渡添淡入淡出，开关三格并排清爽。\n"
+            @"• 外观统一打理，深浅背景液态玻璃随心。\n"
+            @"• 多任务管理添新，切换卡双式任选。\n"
+            @"• 进应用过渡添淡入淡出，功能开关一行排布清爽。\n"
             @"• Dock 收起四菜单归桌面末席，竖列齿轮暂隐更清爽。\n"
             @"• 源页封面横幅登场，软件源更名曰源。\n";
         NSString *floatingText =
@@ -2663,7 +2621,7 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
     [self.contentView addSubview:self.appCountView];
     [self updateAppCountLabel];
 
-    self.dockView = LCNPStyleGlass(LCNPCreateLiquidGlassViewWithoutBorder(LCNPStyleCorner(32.0)));
+    self.dockView = LCNPStyleGlass(LCNPCreateLiquidGlassView(LCNPStyleCorner(32.0)));
     [self.contentView addSubview:self.dockView];
 }
 
@@ -2783,23 +2741,6 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
                         ^(BOOL success, NSString *errorMessage) {
                     if (completion != nil) completion(success, errorMessage);
                 }];
-            };
-            // 商店「更新」就是源「更新」页同一条目：转交源内
-            // 同一下载安装流程，不另拼 LC 安装链接。
-            updates.onPerformSourceUpdate =
-                ^(NSString *bundleID, NSString *version,
-                  void (^completion)(NSDictionary *, NSString *)) {
-                __strong typeof(weakSelf) strongSelf = weakSelf;
-                if (strongSelf == nil) {
-                    if (completion != nil) completion(nil, @"桌面未就绪");
-                    return;
-                }
-                LCNPSourcesViewController *sources =
-                    [strongSelf ensureSourcesViewController];
-                (void)sources.view;
-                [sources performUpdateActionForBundleID:bundleID
-                                                version:version
-                                             completion:completion];
             };
             updates.onQuerySourceUpdateState =
                 ^NSDictionary *(NSString *bundleID, NSString *version) {
@@ -2946,11 +2887,81 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
     }
 }
 
+- (void)reapplyResidentGlassStyle {
+    // 常驻视图创建时套的玻璃/圆角不会自己跟随设置：Dock
+    // （带边缘高光描边）、搜索胶囊、搜索层 backdrop（clear 底）、
+    // 搜索框圆角逐个重套。图标格/文件夹预览随重建更新，
+    // 不在这里处理。基准值与各视图创建处一致，不改规格。
+    @try {
+        LCNPReapplyGlassStyle(self.dockView, 32.0, 0.025, YES);
+        if ([self.searchPillView isKindOfClass:
+                [UIVisualEffectView class]]) {
+            LCNPReapplyGlassStyle(
+                (UIVisualEffectView *)self.searchPillView,
+                15.0, 0.025, YES);
+        }
+        if ([self.searchOverlayView isKindOfClass:
+                [UIVisualEffectView class]]) {
+            LCNPReapplyGlassStyle(
+                (UIVisualEffectView *)self.searchOverlayView,
+                0.0, -1.0, NO);
+        }
+        if (self.searchTextField != nil) {
+            CGFloat radius = LCNPStyleCorner(12.0);
+            LCNPApplyLiquidGlassEdge(self.searchTextField, radius);
+            // ApplyLiquidGlassEdge 命中已有高光层时只更新 frame，
+            // 高光圆角在这里补齐，免得新旧圆角叠着露边。
+            for (CALayer *layer in self.searchTextField.layer.sublayers) {
+                if ([layer.name isEqualToString:
+                        @"LCNPLiquidGlassHighlight"]) {
+                    layer.cornerRadius = radius;
+                    layer.frame = self.searchTextField.bounds;
+                }
+            }
+        }
+    } @catch (NSException *exception) {
+    }
+}
+
 - (void)applyModuleSettings {
-    // 每步隔离：壁纸/蓝点异常不能挡住布局重建（此前整段一个 @try，
-    // 前面抛错后面重建就不跑，表现为选布局桌面无效）。
-    @try { [self reloadCustomWallpaper]; } @catch (NSException *e) {}
-    // 外观统一管理即时项：导航栏颜色/动画速度（默认标准 1.0）。
+    // 分流：签名覆盖除通透度外的全部外观/布局开关。只有
+    // 通透度在变（滑杆连续 ValueChanged 逐帧调用）时走轻量
+    // 路径——常驻玻璃即时重套给预览，图标格整重建合并到
+    // 停手约 0.12 秒后只跑一次，不逐帧重建/重载壁纸/刷蓝点。
+    // 其余任何变化（布局/Dock/搜索/圆角/玻璃开关/壁纸等）
+    // 照旧整桌面重建，行为与改前一致。调用侧（Settings 滑杆）
+    // 无需改接口，松手再调一次也只是再合并一次重建。
+    NSString *signature = nil;
+    CGFloat transparency = LCNPStyleTransparency();
+    @try {
+        signature = [NSString stringWithFormat:
+            @"%d|%@|%@|%@|%@|%d|%d|%ld|%ld|%d|%.3f",
+            LCNPStyleGlassEnabled() ? 1 : 0,
+            LCNPStyleStored(@"appearance.cornerStyle") ?: @"-",
+            LCNPStyleStored(@"appearance.displaySize") ?: @"-",
+            LCNPStyleStored(@"appearance.navBarColor") ?: @"-",
+            LCNPStyleStored(@"appearance.animationSpeed") ?: @"-",
+            [LCNPSettings dockEnabled] ? 1 : 0,
+            [LCNPSettings searchEnabled] ? 1 : 0,
+            (long)[LCNPSettings desktopLayoutMode],
+            (long)[LCNPSettings desktopLayoutDensity],
+            [LCNPSettings cardSmartTintEnabled] ? 1 : 0,
+            [LCNPSettings wallpaperOpacity]];
+    } @catch (NSException *exception) {
+        signature = nil;
+    }
+    BOOL onlyTransparencyChanged =
+        self.hasAppliedModuleSettings && signature != nil &&
+        [signature isEqualToString:
+            self.appliedModuleSettingsSignature] &&
+        fabs(transparency - self.appliedGlassTransparency) > 0.001;
+    self.appliedModuleSettingsSignature = signature;
+    self.appliedGlassTransparency = transparency;
+    self.hasAppliedModuleSettings = YES;
+
+    // 轻量即时项两种路径都跑：常驻玻璃、导航栏颜色/动画
+    // 速度、壁纸不透明度/压暗、Dock/搜索显隐。
+    @try { [self reapplyResidentGlassStyle]; } @catch (NSException *e) {}
     @try {
         CGFloat factor = LCNPStyleAnimationSpeedFactor();
         for (UIWindow *window in
@@ -2962,7 +2973,6 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
     } @catch (NSException *e) {}
     @try { [self applyWallpaperOpacity]; } @catch (NSException *e) {}
     @try { [self updateWallpaperDimAnimated:YES]; } @catch (NSException *e) {}
-    @try { [self refreshBlueDots]; } @catch (NSException *e) {}
     @try {
         self.dockView.hidden = ![LCNPSettings dockEnabled];
         self.searchPillView.hidden = ![LCNPSettings searchEnabled];
@@ -2970,6 +2980,40 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
             [self hideSearchOverlay];
         }
     } @catch (NSException *e) {}
+
+    if (onlyTransparencyChanged) {
+        // 合并重建：每帧只续期，停手后跑一次。token 作废
+        // 旧排期；期间若有其他设置变化走整重建也会作废它。
+        self.moduleSettingsRebuildToken += 1;
+        NSUInteger token = self.moduleSettingsRebuildToken;
+        __weak typeof(self) weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                     (int64_t)(0.12 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            if (strongSelf == nil ||
+                strongSelf.moduleSettingsRebuildToken != token) {
+                return;
+            }
+            @try {
+                strongSelf.needsRebuild = NO;
+                [strongSelf rebuildGridAndDock];
+                [strongSelf updateSearchPillAndPageDotsAnimated:NO];
+                [strongSelf.view setNeedsLayout];
+                [strongSelf.view layoutIfNeeded];
+            } @catch (NSException *exception) {
+                strongSelf.needsRebuild = YES;
+                [strongSelf.view setNeedsLayout];
+            }
+        });
+        return;
+    }
+    self.moduleSettingsRebuildToken += 1;
+
+    // 每步隔离：壁纸/蓝点异常不能挡住布局重建（此前整段一个 @try，
+    // 前面抛错后面重建就不跑，表现为选布局桌面无效）。
+    @try { [self reloadCustomWallpaper]; } @catch (NSException *e) {}
+    @try { [self refreshBlueDots]; } @catch (NSException *e) {}
     // 布局切换/开关变化都要按新每页数量重建网格与分页圆点，立即上屏。
     // Dock 开关刚变时先重算桌面名单：关掉时 Dock 里四菜单
     // （源/模块/设置/App Store）回到桌面不隐藏，打开时
@@ -3973,37 +4017,79 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
 }
 
 - (void)applyApps:(NSArray<LCNPAppModel *> *)apps {
+    [self applyApps:apps fromScan:NO];
+}
+
+- (void)applyApps:(NSArray<LCNPAppModel *> *)apps fromScan:(BOOL)fromScan {
     // 隐藏应用照 LC 原生：未解锁时桌面/Dock/搜索/文件夹/更新页都不露，
     // 严格隐藏（LCStrictHiding）时连占位/入口都不露（本桌面无占位入口，
-    // 未解锁一律不露）；双击数量验证后并入桌面显示。内部重排
-    // applyApps(allApps) 时输入可能不含隐藏应用，保留上一份；
-    // 扫描刷新时输入含隐藏应用，以新为准。
+    // 未解锁一律不露）；双击数量验证后并入桌面显示。
+    // 扫描/内部重排必须分开：扫描输入是已装全名单（含隐藏），
+    // 以它为准整体替换 hiddenApps——外部删除/取消隐藏最后一个
+    // 隐藏应用后不留幽灵、不重复上桌面；内部重排输入是
+    // allApps（不含未显示隐藏应用），保留上一份 hiddenApps。
+    // 空扫描不算权威（扫描失败也回空数组）：保留旧隐藏名单、
+    // 不修剪文件夹，免得一次失败冲掉布局。
+    BOOL scanAuthoritative = fromScan && apps.count > 0;
+    // 内部重排的输入可能只含部分隐藏应用（已临时显示的），
+    // 修剪文件夹时把上一份隐藏名单也算已安装，防瞬态误剪
+    // 未显示隐藏成员；扫描权威时只认扫描名单，外部删除
+    // 当轮就修剪。
+    NSMutableSet<NSString *> *previousHiddenNames = [NSMutableSet set];
+    if (!scanAuthoritative) {
+        for (LCNPAppModel *candidate in self.hiddenApps ?: @[]) {
+            if (candidate.folderName.length > 0) {
+                [previousHiddenNames addObject:candidate.folderName];
+            }
+        }
+    }
     NSMutableArray<LCNPAppModel *> *visibleApps = [NSMutableArray array];
     NSMutableArray<LCNPAppModel *> *hiddenApps = [NSMutableArray array];
+    NSMutableSet<NSString *> *visibleNames = [NSMutableSet set];
+    NSMutableSet<NSString *> *hiddenInputNames = [NSMutableSet set];
     BOOL inputHasHidden = NO;
     for (LCNPAppModel *candidate in apps ?: @[]) {
         if (candidate.isPluginPseudoApp) continue;
+        NSString *name = candidate.folderName ?: @"";
         if (candidate.isHidden) {
             inputHasHidden = YES;
+            if (name.length > 0 &&
+                [hiddenInputNames containsObject:name]) continue;
+            if (name.length > 0) [hiddenInputNames addObject:name];
             [hiddenApps addObject:candidate];
-            if ([self isHiddenAppRevealed:candidate]) {
+            if ([self isHiddenAppRevealed:candidate] &&
+                (name.length == 0 ||
+                 ![visibleNames containsObject:name])) {
+                if (name.length > 0) [visibleNames addObject:name];
                 [visibleApps addObject:candidate];
             }
         } else {
+            // 按 folderName 判重（不按对象身份）：扫描新模型与
+            // 旧隐藏模型同名时只留一份，防重复图标。
+            if (name.length > 0 &&
+                [visibleNames containsObject:name]) continue;
+            if (name.length > 0) [visibleNames addObject:name];
             [visibleApps addObject:candidate];
         }
     }
-    if (!inputHasHidden && self.hiddenApps.count > 0) {
-        // 内部重排：上一份隐藏应用仍在，但若已取消隐藏（isHidden=NO
-        // 且已并入可见列表）就不再保留，避免重复。
+    if (!scanAuthoritative && !inputHasHidden &&
+        self.hiddenApps.count > 0) {
+        // 内部重排：保留上一份隐藏应用；但同名应用已以可见
+        // 模型并入时（外部取消隐藏后旧模型 isHidden 仍为 YES）
+        // 不再保留/再加一份，避免幽灵与重复。
         for (LCNPAppModel *candidate in self.hiddenApps) {
-            if (candidate.isHidden &&
-                ![hiddenApps containsObject:candidate]) {
-                [hiddenApps addObject:candidate];
+            NSString *name = candidate.folderName ?: @"";
+            if (!candidate.isHidden ||
+                (name.length > 0 &&
+                 [visibleNames containsObject:name]) ||
+                (name.length > 0 &&
+                 [hiddenInputNames containsObject:name])) {
+                continue;
             }
-            if (candidate.isHidden &&
-                [self isHiddenAppRevealed:candidate] &&
-                ![visibleApps containsObject:candidate]) {
+            if (name.length > 0) [hiddenInputNames addObject:name];
+            [hiddenApps addObject:candidate];
+            if ([self isHiddenAppRevealed:candidate]) {
+                if (name.length > 0) [visibleNames addObject:name];
                 [visibleApps addObject:candidate];
             }
         }
@@ -4018,47 +4104,120 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
         }
         [self.revealedHiddenNames intersectSet:stillHidden];
     }
-    // 未显示的隐藏应用不留在 Dock/文件夹里占位（防文件夹预览泄漏）；
-    // 已临时显示的那个可正常拖进 Dock/文件夹，不清。
-    NSMutableSet<NSString *> *hiddenNames = [NSMutableSet set];
-    for (LCNPAppModel *candidate in hiddenApps) {
-        if (candidate.folderName.length > 0 &&
-            ![self isHiddenAppRevealed:candidate]) {
-            [hiddenNames addObject:candidate.folderName];
-        }
-    }
-    if (hiddenNames.count > 0) {
-        NSMutableArray *dockNames = [NSMutableArray
-            arrayWithArray:self.dockOrderNames ?: @[]];
-        NSUInteger dockCountBefore = dockNames.count;
-        [dockNames removeObjectsInArray:hiddenNames.allObjects];
-        if (dockNames.count != dockCountBefore) {
-            self.dockOrderNames = dockNames;
-            [self saveDockOrder];
-        }
+    // 隐藏只做显示层过滤，不再落盘删 dockOrder/folderMap：
+    // 未显示隐藏应用不在 allApps 里，Dock 格/文件夹成员/
+    // 搜索/更新页都解析不到它（不泄漏）；解锁或临时显示后
+    // 原 Dock 槽位与文件夹归属原样恢复。文件夹存档代表被
+    // 隐藏时由第一个可见成员临时代表（见
+    // folderRepresentativesFromAllApps），排序槽位靠下面的
+    // 别名映射占住，存档记录不改写。
+    //
+    // 文件夹映射修剪：成员只留仍已安装的（可见+隐藏+伪应用），
+    // 代表不在成员内换第一个成员为代表，成员剩 ≤1 解散；
+    // 同步 folderNames/dockOrder/customOrder。外部删代表后
+    // 成员不再被藏没。只在名单权威时修剪（扫描，或已有
+    // allApps 的内部重排），防拿显示子集误剪。
+    if (scanAuthoritative || self.allApps.count > 0) {
+        NSMutableSet<NSString *> *installedNames =
+            [NSMutableSet setWithSet:visibleNames];
+        [installedNames unionSet:hiddenInputNames];
+        [installedNames unionSet:previousHiddenNames];
+        [installedNames addObjectsFromArray:@[
+            @"__LCNPSettings__.app", @"__LCNPAppStore__.app",
+            @"__LCNPSources__.app", @"__LCNPModules__.app"]];
         NSMutableDictionary *map = [NSMutableDictionary
             dictionaryWithDictionary:[self folderMap]];
         BOOL mapChanged = NO;
+        NSMutableArray<NSString *> *dockNames = nil;
+        BOOL dockChanged = NO;
         for (NSString *key in [map allKeys]) {
-            NSMutableArray *members = [NSMutableArray
-                arrayWithArray:map[key] ?: @[]];
-            NSUInteger before = members.count;
-            [members removeObjectsInArray:hiddenNames.allObjects];
-            if (members.count == before) continue;
+            NSMutableArray<NSString *> *members = [NSMutableArray array];
+            for (NSString *name in map[key] ?: @[]) {
+                if ([installedNames containsObject:name] &&
+                    ![members containsObject:name]) {
+                    [members addObject:name];
+                }
+            }
+            BOOL unchanged = [members isEqualToArray:map[key] ?: @[]] &&
+                [members containsObject:key] && members.count > 1;
+            if (unchanged) continue;
             mapChanged = YES;
             [map removeObjectForKey:key];
+            NSString *replacement = nil;
             if (members.count > 1) {
                 NSString *newKey = [members containsObject:key]
                     ? key : members.firstObject;
-                map[newKey] = members;
+                // 新代表名下已有另一文件夹（损坏重叠映射）时
+                // 合并成员，不覆盖丢成员。
+                NSMutableArray<NSString *> *merged = [NSMutableArray
+                    arrayWithArray:map[newKey] ?: @[]];
+                for (NSString *name in members) {
+                    if (![merged containsObject:name]) {
+                        [merged addObject:name];
+                    }
+                }
+                map[newKey] = merged;
+                replacement = newKey;
                 if (![newKey isEqualToString:key]) {
                     [self moveFolderNameFromKey:key toKey:newKey];
                 }
             } else {
+                // 解散：剩一个成员时它接替文件夹的 Dock/排序
+                // 槽位；一个不剩则槽位清掉。
+                replacement = members.firstObject;
                 [self removeFolderNameForKey:key];
+            }
+            if (![replacement isEqualToString:key]) {
+                [self replaceCustomOrderName:key
+                                    withName:replacement];
+                if (dockNames == nil) {
+                    id storedDock = self.dockOrderNames
+                        ?: [[LCNPEnv pluginDefaults]
+                               objectForKey:[self dockOrderKey]];
+                    dockNames = [NSMutableArray array];
+                    if ([storedDock isKindOfClass:[NSArray class]]) {
+                        for (id item in (NSArray *)storedDock) {
+                            if ([item isKindOfClass:[NSString class]]) {
+                                [dockNames addObject:item];
+                            }
+                        }
+                    }
+                }
+                NSUInteger dockIndex = [dockNames indexOfObject:key];
+                if (dockIndex != NSNotFound) {
+                    if (replacement.length > 0 &&
+                        ![dockNames containsObject:replacement]) {
+                        [dockNames replaceObjectAtIndex:dockIndex
+                                              withObject:replacement];
+                    } else {
+                        [dockNames removeObjectAtIndex:dockIndex];
+                    }
+                    dockChanged = YES;
+                }
             }
         }
         if (mapChanged) [self saveFolderMap:map];
+        if (dockChanged) {
+            self.dockOrderNames = dockNames;
+            [self saveDockOrder];
+        }
+    }
+    // 临时代表别名：存档代表不在可见名单（被隐藏）时，
+    // 第一个可见成员占文件夹原排序槽位（只剩一个也接替）。
+    NSMutableDictionary<NSString *, NSString *> *displayRepAliases =
+        [NSMutableDictionary dictionary];
+    for (NSString *key in [self folderMap]) {
+        if ([visibleNames containsObject:key]) continue;
+        NSMutableArray<NSString *> *present = [NSMutableArray array];
+        for (NSString *name in [self folderMap][key] ?: @[]) {
+            if ([visibleNames containsObject:name]) {
+                [present addObject:name];
+            }
+        }
+        if (present.count >= 1) {
+            // 只剩一个可见成员时它也接替原槽位，不跳尾部。
+            displayRepAliases[key] = present.firstObject;
+        }
     }
     NSMutableArray<LCNPAppModel *> *withPseudo =
         [NSMutableArray arrayWithArray:visibleApps];
@@ -4066,7 +4225,8 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
     [withPseudo addObject:[self pluginAppStoreAppModel]];
     [withPseudo addObject:[self pluginSourcesAppModel]];
     [withPseudo addObject:[self pluginModulesAppModel]];
-    NSArray<LCNPAppModel *> *ordered = LCNPAppsInCustomOrder(withPseudo);
+    NSArray<LCNPAppModel *> *ordered =
+        LCNPAppsInCustomOrder(withPseudo, displayRepAliases);
     NSMutableArray<LCNPAppModel *> *pseudoApps = [NSMutableArray arrayWithArray:@[
         [self pluginSettingsAppModel], [self pluginAppStoreAppModel],
         [self pluginSourcesAppModel], [self pluginModulesAppModel]]];
@@ -4158,6 +4318,10 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
             // 新装应用追加后四菜单就不再在桌面最后。用户手动
             // 拖动落位时走拖动存档，不受此排除影响。
             if ([unplaced containsObject:app]) continue;
+            // 临时代表不冻进排序存档：原槽位记在存档代表名下，
+            // 冻入临时名会在代表回来后留下双记录。
+            if ([displayRepAliases.allValues
+                    containsObject:app.folderName ?: @""]) continue;
             if (app.folderName.length > 0 &&
                 ![app.folderName hasPrefix:@"__LCNPInstalling__"] &&
                 ![merged containsObject:app.folderName]) {
@@ -4202,20 +4366,73 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
 
 - (NSArray<LCNPAppModel *> *)folderRepresentativesFromAllApps:
     (NSArray<LCNPAppModel *> *)all {
+    // 显示层口径：文件夹只藏「当前名单里确实在、且有显示
+    // 代表」的那组非代表成员。存档代表不在名单（被隐藏未
+    // 显示，或已被外部删除、修剪还没跑）时，第一个在场成员
+    // 临时代表，文件夹照常显示、成员不被藏没；在场成员
+    // ≤1 时不按文件夹渲染，成员单独露面。未显示隐藏成员
+    // 不在名单里，预览/面板自然不泄漏，存档映射不动。
     NSDictionary *map = [self folderMap];
-    NSMutableSet *hidden = [NSMutableSet set];
+    NSMutableSet<NSString *> *presentNames = [NSMutableSet set];
+    for (LCNPAppModel *app in all) {
+        if (app.folderName.length > 0) {
+            [presentNames addObject:app.folderName];
+        }
+    }
+    NSMutableSet<NSString *> *hidden = [NSMutableSet set];
+    NSMutableDictionary<NSString *, NSArray<NSString *> *>
+        *displayMembersByRep = [NSMutableDictionary dictionary];
     for (NSString *key in map) {
-        for (NSString *name in map[key]) {
-            if (![name isEqualToString:key]) [hidden addObject:name];
+        NSMutableArray<NSString *> *present = [NSMutableArray array];
+        for (NSString *name in map[key] ?: @[]) {
+            if ([presentNames containsObject:name] &&
+                ![present containsObject:name]) {
+                [present addObject:name];
+            }
+        }
+        if (present.count <= 1) continue;
+        NSString *rep = [present containsObject:key]
+            ? key : present.firstObject;
+        displayMembersByRep[rep] = present;
+        for (NSString *name in present) {
+            if (![name isEqualToString:rep]) [hidden addObject:name];
         }
     }
     NSMutableArray *result = [NSMutableArray array];
     for (LCNPAppModel *app in all) {
-        if ([hidden containsObject:app.folderName]) continue;
-        app.folderMemberNames = map[app.folderName] ?: @[];
+        if ([hidden containsObject:app.folderName ?: @""]) continue;
+        app.folderMemberNames =
+            displayMembersByRep[app.folderName ?: @""] ?: @[];
         [result addObject:app];
     }
     return result;
+}
+
+- (NSString *)folderKeyForApp:(LCNPAppModel *)app {
+    NSString *name = app.folderName ?: @"";
+    if (name.length == 0) return name;
+    NSDictionary *map = [self folderMap];
+    if (map[name] != nil) return name;
+    for (NSString *key in map) {
+        if ([map[key] containsObject:name]) return key;
+    }
+    return name;
+}
+
+- (void)replaceCustomOrderName:(NSString *)oldName
+                      withName:(NSString *)newName {
+    if (oldName.length == 0 ||
+        [oldName isEqualToString:newName]) return;
+    NSMutableArray<NSString *> *order = [NSMutableArray
+        arrayWithArray:LCNPCustomOrderFolderNames()];
+    NSUInteger index = [order indexOfObject:oldName];
+    if (index == NSNotFound) return;
+    if (newName.length > 0 && ![order containsObject:newName]) {
+        [order replaceObjectAtIndex:index withObject:newName];
+    } else {
+        [order removeObjectAtIndex:index];
+    }
+    LCNPSaveCustomOrderNames(order);
 }
 
 - (NSString *)dockOrderInitializedKey {
@@ -4234,11 +4451,40 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
     id stored = [defaults objectForKey:[self dockOrderKey]];
     BOOL initialized = [defaults boolForKey:[self dockOrderInitializedKey]];
     NSMutableArray<NSString *> *names = [NSMutableArray array];
+    // 存档名只要仍对应已安装应用就保留槽位：未显示隐藏应用
+    // 与「存档代表被隐藏的文件夹键」当前解析不到显示格，
+    // 但槽位不能丢（解锁/临时显示后原样回 Dock）；显示时
+    // 由 dockDisplayApps 过滤/映射。已卸载的名字照旧丢弃。
+    NSMutableSet<NSString *> *installedNames = [NSMutableSet set];
+    for (LCNPAppModel *app in self.allApps ?: @[]) {
+        if (app.folderName.length > 0) {
+            [installedNames addObject:app.folderName];
+        }
+    }
+    for (LCNPAppModel *app in self.hiddenApps ?: @[]) {
+        if (app.folderName.length > 0) {
+            [installedNames addObject:app.folderName];
+        }
+    }
+    NSDictionary *folders = [self folderMap];
     if ([stored isKindOfClass:[NSArray class]]) {
         for (id item in (NSArray *)stored) {
-            if ([item isKindOfClass:[NSString class]] &&
-                byFolder[item] != nil && ![names containsObject:item] &&
-                names.count < 4) {
+            if (![item isKindOfClass:[NSString class]] ||
+                [names containsObject:item] || names.count >= 4) {
+                continue;
+            }
+            BOOL folderSlot = folders[item] != nil;
+            if (folderSlot) {
+                folderSlot = NO;
+                for (NSString *member in folders[item]) {
+                    if ([installedNames containsObject:member]) {
+                        folderSlot = YES;
+                        break;
+                    }
+                }
+            }
+            if (byFolder[item] != nil ||
+                [installedNames containsObject:item] || folderSlot) {
                 [names addObject:item];
             }
         }
@@ -4284,11 +4530,27 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
 }
 
 - (void)saveDockOrder {
+    // 防冻空 Dock：应用还没扫到（代表为空）时，空名单绝不
+    // 落盘、绝不标记已初始化——否则 ensureDockOrder 会把
+    // 它当「用户主动拖空」尊重，默认四菜单永不回填（扫描
+    // 前长按进/出编辑、删应用清理都会走到这里）。名单
+    // 非空时可以写名单本身（文件夹修剪同步等权威变更），
+    // 但 initialized 只在代表非空时才标记。
+    if (self.dockOrderNames == nil) return;
+    NSArray<LCNPAppModel *> *representatives =
+        [self folderRepresentativesFromAllApps:self.allApps ?: @[]];
+    if (representatives.count == 0 &&
+        self.dockOrderNames.count == 0) {
+        return;
+    }
     @try {
         NSUserDefaults *defaults = [LCNPEnv pluginDefaults];
-        [defaults setObject:self.dockOrderNames ?: @[]
+        [defaults setObject:self.dockOrderNames
                      forKey:[self dockOrderKey]];
-        [defaults setBool:YES forKey:[self dockOrderInitializedKey]];
+        if (representatives.count > 0) {
+            [defaults setBool:YES
+                       forKey:[self dockOrderInitializedKey]];
+        }
         [defaults synchronize];
     } @catch (NSException *exception) {
     }
@@ -4304,10 +4566,36 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
          [self folderRepresentativesFromAllApps:self.allApps ?: @[]]) {
         if (app.folderName.length > 0) byFolder[app.folderName] = app;
     }
+    // 存档名 -> 显示代表别名：存档代表被隐藏的文件夹、以及
+    // 拖动时以临时代表名落盘的 Dock 记录，都映射回当前
+    // 显示代表；未显示隐藏应用本身解析不到，不露面。
+    NSMutableDictionary<NSString *, NSString *> *alias =
+        [NSMutableDictionary dictionary];
+    // 文件夹只剩一个可见成员（显示层已解散）时，Dock 里的
+    // 存档键映射到这个幸存成员，槽位不丢、成员不消失。
+    for (NSString *key in [self folderMap]) {
+        NSMutableArray<NSString *> *present = [NSMutableArray array];
+        for (NSString *member in [self folderMap][key] ?: @[]) {
+            if (byFolder[member] != nil) [present addObject:member];
+        }
+        if (present.count == 1) alias[key] = present.firstObject;
+    }
+    for (LCNPAppModel *app in byFolder.allValues) {
+        if (app.folderMemberNames.count <= 1) continue;
+        NSString *key = [self folderKeyForApp:app];
+        if (key.length > 0) alias[key] = app.folderName;
+        for (NSString *member in app.folderMemberNames) {
+            alias[member] = app.folderName;
+        }
+    }
     NSMutableArray *result = [NSMutableArray array];
     for (NSString *name in self.dockOrderNames ?: @[]) {
-        LCNPAppModel *app = byFolder[name];
-        if (app != nil && result.count < 4) [result addObject:app];
+        LCNPAppModel *app = byFolder[name]
+            ?: byFolder[alias[name] ?: @""];
+        if (app != nil && ![result containsObject:app] &&
+            result.count < 4) {
+            [result addObject:app];
+        }
     }
     return result;
 }
@@ -4324,7 +4612,15 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
     NSMutableArray *members = [NSMutableArray array];
     for (NSString *name in app.folderMemberNames) {
         LCNPAppModel *member = byFolder[name];
-        if (member != nil) [members addObject:member];
+        if (member != nil && ![members containsObject:member]) {
+            [members addObject:member];
+        }
+    }
+    // 解析后成员 ≤1 或代表本身不在成员内：不按文件夹处理，
+    // 面板不开、成员按普通应用露面（与代表层口径一致）。
+    if (members.count <= 1 ||
+        ![app.folderMemberNames containsObject:app.folderName ?: @""]) {
+        return @[];
     }
     return members;
 }
@@ -4364,13 +4660,23 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
     // Dock 关掉时不排除，Dock 里四菜单（及用户放进去的）
     // 全部回到桌面显示，不隐藏。Dock 顺序存档不动，重新
     // 打开 Dock 时照原样回 Dock。
-    NSSet *dockNames = [LCNPSettings dockEnabled]
-        ? [NSSet setWithArray:self.dockOrderNames ?: @[]]
-        : [NSSet set];
+    NSMutableSet<NSString *> *dockNames = [NSMutableSet set];
+    if ([LCNPSettings dockEnabled]) {
+        [dockNames addObjectsFromArray:self.dockOrderNames ?: @[]];
+        // Dock 里记的是存档代表名、桌面显示的是临时代表时，
+        // 临时代表也不能在桌面重复露面：把文件夹成员名一并
+        // 视为已在 Dock（成员本身已被代表层藏起，只影响代表）。
+        NSDictionary *map = [self folderMap];
+        for (NSString *name in [dockNames copy]) {
+            if (map[name] != nil) {
+                [dockNames addObjectsFromArray:map[name]];
+            }
+        }
+    }
     NSMutableArray *result = [NSMutableArray array];
     for (LCNPAppModel *app in
          [self folderRepresentativesFromAllApps:all]) {
-        if (![dockNames containsObject:app.folderName]) {
+        if (![dockNames containsObject:app.folderName ?: @""]) {
             [result addObject:app];
         }
     }
@@ -4578,43 +4884,84 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
 }
 
 - (void)dissolveFolderForApp:(LCNPAppModel *)folder {
+    // 按存档键解散（显示代表可能是临时代表）；Dock/排序里
+    // 的文件夹槽位由显示代表接替，解散后不跳尾部/不丢格。
+    NSString *key = [self folderKeyForApp:folder];
     NSMutableDictionary *map = [NSMutableDictionary
         dictionaryWithDictionary:[self folderMap]];
-    [map removeObjectForKey:folder.folderName];
+    [map removeObjectForKey:key];
     [self saveFolderMap:map];
-    [self removeFolderNameForKey:folder.folderName];
+    [self removeFolderNameForKey:key];
+    [self replaceCustomOrderName:key withName:folder.folderName];
+    NSMutableArray<NSString *> *dockNames = [NSMutableArray
+        arrayWithArray:self.dockOrderNames ?: @[]];
+    NSUInteger dockIndex = [dockNames indexOfObject:key];
+    if (dockIndex != NSNotFound &&
+        folder.folderName.length > 0 &&
+        ![dockNames containsObject:folder.folderName]) {
+        [dockNames replaceObjectAtIndex:dockIndex
+                              withObject:folder.folderName];
+        self.dockOrderNames = dockNames;
+        [self saveDockOrder];
+    }
     [self closeFolderOverlayAnimated:YES];
     [self applyApps:self.allApps ?: self.apps];
 }
 
 - (void)removeFolderMember:(LCNPAppModel *)member
                 fromFolder:(LCNPAppModel *)folder {
+    NSString *key = [self folderKeyForApp:folder];
     NSMutableDictionary *map = [NSMutableDictionary
         dictionaryWithDictionary:[self folderMap]];
     NSMutableArray *members = [NSMutableArray
-        arrayWithArray:map[folder.folderName] ?: @[]];
+        arrayWithArray:map[key] ?: @[]];
     [members removeObject:member.folderName];
     if (members.count > 1) {
-        NSString *newKey = [members containsObject:folder.folderName]
-            ? folder.folderName : members.firstObject;
-        [map removeObjectForKey:folder.folderName];
+        NSString *newKey = [members containsObject:key]
+            ? key : members.firstObject;
+        [map removeObjectForKey:key];
         map[newKey] = members;
-        [self moveFolderNameFromKey:folder.folderName toKey:newKey];
-        if (![newKey isEqualToString:folder.folderName]) {
+        [self moveFolderNameFromKey:key toKey:newKey];
+        if (![newKey isEqualToString:key]) {
+            // 代表变更同步 customOrder（与 dockOrder 一致），
+            // 文件夹占原槽位不跳尾部；移出的原代表按新应用
+            // 追加（applyApps 冻结逻辑处理）。
+            [self replaceCustomOrderName:key withName:newKey];
             NSMutableArray *dockNames = [NSMutableArray
                 arrayWithArray:self.dockOrderNames ?: @[]];
             NSInteger dockIndex =
-                (NSInteger)[dockNames indexOfObject:folder.folderName];
+                (NSInteger)[dockNames indexOfObject:key];
             if (dockIndex != NSNotFound) {
-                [dockNames replaceObjectAtIndex:(NSUInteger)dockIndex
-                                      withObject:newKey];
+                if (![dockNames containsObject:newKey]) {
+                    [dockNames replaceObjectAtIndex:(NSUInteger)dockIndex
+                                          withObject:newKey];
+                } else {
+                    [dockNames removeObjectAtIndex:(NSUInteger)dockIndex];
+                }
                 self.dockOrderNames = dockNames;
                 [self saveDockOrder];
             }
         }
     } else {
-        [map removeObjectForKey:folder.folderName];
-        [self removeFolderNameForKey:folder.folderName];
+        [map removeObjectForKey:key];
+        [self removeFolderNameForKey:key];
+        // 解散剩一个成员：它接替文件夹排序/Dock 槽位。
+        NSString *survivor = members.firstObject;
+        [self replaceCustomOrderName:key withName:survivor];
+        NSMutableArray *dockNames = [NSMutableArray
+            arrayWithArray:self.dockOrderNames ?: @[]];
+        NSUInteger dockIndex = [dockNames indexOfObject:key];
+        if (dockIndex != NSNotFound) {
+            if (survivor.length > 0 &&
+                ![dockNames containsObject:survivor]) {
+                [dockNames replaceObjectAtIndex:dockIndex
+                                      withObject:survivor];
+            } else {
+                [dockNames removeObjectAtIndex:dockIndex];
+            }
+            self.dockOrderNames = dockNames;
+            [self saveDockOrder];
+        }
     }
     [self saveFolderMap:map];
     [self closeFolderOverlayAnimated:YES];
@@ -5270,7 +5617,11 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
     self.pageControl.numberOfPages = pageCount;
     self.emptyLabel.hidden = self.apps.count > 0;
 
-    if (!self.didRestorePage) {
+    // restoring 必须在置位前保存：此前置位后又判
+    // !didRestorePage 设置 contentOffset，恒假不可达，
+    // 存的页码永远恢复不了、冷启动永远回第一页。
+    BOOL restoringPage = !self.didRestorePage;
+    if (restoringPage) {
         self.didRestorePage = YES;
         NSInteger stored = [[NSUserDefaults standardUserDefaults]
             integerForKey:[LCNPDefaultsPrefix stringByAppendingString:@"currentPage"]];
@@ -5286,7 +5637,7 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
     // 不把用户已翻到的第二屏拽回第一屏。
     CGFloat maxOffsetX = pageWidth * MAX(0, pageCount - 1);
     CGFloat currentX = self.scrollView.contentOffset.x;
-    if (!self.didRestorePage) {
+    if (restoringPage) {
         [self.scrollView setContentOffset:
             CGPointMake(self.currentPage * pageWidth, 0.0) animated:NO];
     } else if (currentX < -0.5 || currentX > maxOffsetX + 0.5) {
@@ -5311,6 +5662,25 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
 }
 
 #pragma mark 图标分片加载（主线程时间预算）
+
+- (NSArray<LCNPAppIconView *> *)folderOverlayIconViews {
+    // 成员格在 overlay→content→panel→contentView→scroll→
+    // memberView 深层，固定三层遍历永远够不到；递归栈收集
+    // （与 refreshBlueDots 同口径）。
+    NSMutableArray<LCNPAppIconView *> *result = [NSMutableArray array];
+    if (self.folderOverlayView == nil) return result;
+    NSMutableArray<UIView *> *stack = [NSMutableArray
+        arrayWithArray:self.folderOverlayView.subviews];
+    while (stack.count > 0) {
+        UIView *subview = stack.lastObject;
+        [stack removeLastObject];
+        if ([subview isKindOfClass:[LCNPAppIconView class]]) {
+            [result addObject:(LCNPAppIconView *)subview];
+        }
+        [stack addObjectsFromArray:subview.subviews];
+    }
+    return result;
+}
 
 /// 图标加载：Dock、当前页（含文件夹迷你格成员）与已打开文件夹面板
 /// 是首帧可见区，重建同一轮 runloop 内同步预载完再上屏——先命中
@@ -5371,17 +5741,9 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
             }
         }
     }
-    if (self.folderOverlayView != nil) {
-        for (UIView *subview in self.folderOverlayView.subviews) {
-            for (UIView *nested in subview.subviews) {
-                for (UIView *scrollSubview in nested.subviews) {
-                    if ([scrollSubview
-                            isKindOfClass:[LCNPAppIconView class]]) {
-                        enqueue(((LCNPAppIconView *)scrollSubview).app);
-                    }
-                }
-            }
-        }
+    for (LCNPAppIconView *memberView in
+         [self folderOverlayIconViews]) {
+        enqueue(memberView.app);
     }
     // 首帧可见区到此为止：队列前段同步预载，其余分片。
     NSUInteger priorityCount = queue.count;
@@ -5436,17 +5798,9 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
     };
     for (LCNPAppIconView *view in self.pageIconViews) indexView(view);
     for (LCNPAppIconView *view in self.dockIconViews) indexView(view);
-    if (self.folderOverlayView != nil) {
-        for (UIView *subview in self.folderOverlayView.subviews) {
-            for (UIView *nested in subview.subviews) {
-                for (UIView *scrollSubview in nested.subviews) {
-                    if ([scrollSubview
-                            isKindOfClass:[LCNPAppIconView class]]) {
-                        indexView((LCNPAppIconView *)scrollSubview);
-                    }
-                }
-            }
-        }
+    for (LCNPAppIconView *memberView in
+         [self folderOverlayIconViews]) {
+        indexView(memberView);
     }
     NSDictionary<NSString *, NSArray<LCNPAppIconView *> *> *viewsByKey =
         [mutableViewsByKey copy];
@@ -6596,8 +6950,18 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
 - (void)openDataFolderForApp:(LCNPAppModel *)app
                    container:(NSString *)containerFolder {
     @try {
+        // 与删除路径同一白名单：容器名必须是单个路径分量，
+        // 含 ../ 的名字不拼路径、不打开目录外位置。
+        if (![self isSafeContainerFolderName:containerFolder]) {
+            [self showMessage:@"数据文件夹未创建"];
+            return;
+        }
         NSString *documents = [NSSearchPathForDirectoriesInDomains(
             NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
+        if (documents.length == 0) {
+            [self showMessage:@"数据文件夹未创建"];
+            return;
+        }
         NSString *path = [documents stringByAppendingPathComponent:
             [NSString stringWithFormat:@"Data/Application/%@", containerFolder]];
         NSString *encodedPath = [path stringByAddingPercentEncodingWithAllowedCharacters:
@@ -7210,18 +7574,30 @@ didFinishPicking:(NSArray<PHPickerResult *> *)results {
                 [self moveFolderNameFromKey:key toKey:newKey];
             }
             if (![newKey isEqualToString:key]) {
+                // 代表被删换代表：customOrder 同步换名，
+                // 文件夹不跳桌面尾部（下方删 folderName 的
+                // 排序清理删的是已删代表名，不影响新代表）。
+                [self replaceCustomOrderName:key withName:newKey];
                 NSMutableArray *dockNames = [NSMutableArray
                     arrayWithArray:self.dockOrderNames ?: @[]];
                 NSInteger dockIndex =
                     (NSInteger)[dockNames indexOfObject:key];
                 if (dockIndex != NSNotFound) {
-                    [dockNames replaceObjectAtIndex:(NSUInteger)dockIndex
-                                          withObject:newKey];
+                    if (![dockNames containsObject:newKey]) {
+                        [dockNames
+                            replaceObjectAtIndex:(NSUInteger)dockIndex
+                                      withObject:newKey];
+                    } else {
+                        [dockNames
+                            removeObjectAtIndex:(NSUInteger)dockIndex];
+                    }
                     self.dockOrderNames = dockNames;
                 }
             }
         } else {
             [self removeFolderNameForKey:key];
+            [self replaceCustomOrderName:key
+                                withName:members.firstObject];
         }
     }
     [self saveFolderMap:map];
@@ -8538,6 +8914,23 @@ didFinishPicking:(NSArray<PHPickerResult *> *)results {
     }
 }
 
+- (void)scheduleLaunchGuardTimeoutForToken:(NSUInteger)token {
+    // 防重入标记兜底清除：3 秒与动画路径兜底同口径。客体
+    // 正常出现回桌面时 clearLaunchVisuals 先清并递增 token，
+    // 这里自动失效；启动失败路径当场清，不等超时。
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                 (int64_t)(3.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (strongSelf != nil &&
+            strongSelf.launchToken == token &&
+            strongSelf.launchCloneView == nil) {
+            strongSelf.launching = NO;
+        }
+    });
+}
+
 - (void)launchApp:(LCNPAppModel *)app fromRect:(CGRect)iconFrame {
     [self launchApp:app fromRect:iconFrame directly:NO];
 }
@@ -8556,6 +8949,12 @@ didFinishPicking:(NSArray<PHPickerResult *> *)results {
             : (app.isPluginModules ? 2 : 3))];
         return;
     }
+    // 三条冷启动路径（动画/直接进/关动画）与保活恢复统一
+    // 防重入：此前只有动画路径置 launching，直接进/关动画
+    // 时客体出现前连点会重复启动、重复 minimize。
+    self.launching = YES;
+    self.launchToken += 1;
+    NSUInteger launchGuardToken = self.launchToken;
     [self closeFolderOverlayAnimated:NO];
     if (self.editingDesktop) {
         [self exitEditMode];
@@ -8586,6 +8985,7 @@ didFinishPicking:(NSArray<PHPickerResult *> *)results {
             minimizeVisibleGuestsExceptApp:app];
         [[LCNPDesktopManager sharedManager] noteAppLaunched:app];
         [self saveCurrentPage];
+        [self scheduleLaunchGuardTimeoutForToken:launchGuardToken];
         return;
     }
     [[LCNPGuestManager sharedManager] minimizeVisibleGuestsExceptApp:app];
@@ -8595,17 +8995,20 @@ didFinishPicking:(NSArray<PHPickerResult *> *)results {
                                       LCNPLaunchAnimationStyle() == 2]) {
         [[LCNPDesktopManager sharedManager] noteAppLaunched:app];
         [self saveCurrentPage];
+        [self scheduleLaunchGuardTimeoutForToken:launchGuardToken];
         return;
     }
 
     [self ensureDefaultMultitaskLaunchForApp:app];
     if ([LCNPEnv launchURLForFolderName:app.folderName] == nil) {
+        self.launching = NO;
         [self showMessage:@"启动失败，请回 LC 原生界面重试"];
         return;
     }
 
     UIWindow *window = self.view.window;
     if (window == nil) {
+        self.launching = NO;
         [self showMessage:@"启动失败，请回 LC 原生界面重试"];
         return;
     }
@@ -8615,12 +9018,16 @@ didFinishPicking:(NSArray<PHPickerResult *> *)results {
         // 直接启动（仍先把 key 还给 LC 原生窗口）。
         [self saveCurrentPage];
         [[LCNPDesktopManager sharedManager] resignKeyToNativeWindow];
+        [self scheduleLaunchGuardTimeoutForToken:launchGuardToken];
         __weak typeof(self) weakSelf = self;
         [LCNPEnv launchAppWithFolderName:app.folderName
                               completion:^(BOOL success) {
             if (success) {
                 [[LCNPDesktopManager sharedManager] noteAppLaunched:app];
             } else {
+                if (weakSelf.launchToken == launchGuardToken) {
+                    weakSelf.launching = NO;
+                }
                 if (![[LCNPGuestManager sharedManager]
                         hasVisibleGuestWindow]) {
                     [[LCNPDesktopManager sharedManager]
@@ -8633,10 +9040,8 @@ didFinishPicking:(NSArray<PHPickerResult *> *)results {
         return;
     }
 
-    self.launching = YES;
     self.launchRevealDeferred = NO;
-    self.launchToken += 1;
-    NSUInteger token = self.launchToken;
+    NSUInteger token = launchGuardToken;
     [self saveCurrentPage];
 
     // 3 秒兜底从点图标启动动画开始计时（面容锁拦截、openURL completion 不回等情况
@@ -9152,10 +9557,12 @@ heightForRowAtIndexPath:(NSIndexPath *)indexPath {
         return nil;
     }
     NSString *thumbnailKey = app.folderName.length > 0
-        ? [NSString stringWithFormat:@"%@|%.0f", app.folderName,
-              app.customIconVersion] : nil;
+        ? [NSString stringWithFormat:@"%@|%.0f|%@|%@|%.0f",
+              app.folderName, app.customIconVersion,
+              app.versionString ?: @"", app.buildVersion ?: @"",
+              app.installationDate.timeIntervalSince1970] : nil;
     UIImage *cached = thumbnailKey.length > 0
-        ? self.thumbnailCache[thumbnailKey] : nil;
+        ? [self.thumbnailCache objectForKey:thumbnailKey] : nil;
     if (cached != nil) {
         return cached;
     }
@@ -9171,7 +9578,8 @@ heightForRowAtIndexPath:(NSIndexPath *)indexPath {
         [icon drawInRect:rect];
     }];
     if (thumbnail != nil && thumbnailKey.length > 0) {
-        self.thumbnailCache[thumbnailKey] = thumbnail;
+        [self.thumbnailCache setObject:thumbnail
+                                forKey:thumbnailKey];
     }
     return thumbnail;
 }
@@ -9272,9 +9680,12 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
 
 @interface LCNPEscapeViewController : LCNPSceneRootViewController
 @property (nonatomic, copy) void (^onTap)(void);
+/// 常驻逃生胶囊重套全局玻璃/通透度/圆角（设置变更即时跟随）。
+- (void)applyGlassStyle;
 @end
 
 @interface LCNPEscapeViewController ()
+@property (nonatomic, strong) UIVisualEffectView *pillView;
 @property (nonatomic, assign) CGPoint panStartCenter;
 @property (nonatomic, assign) CGPoint panStartScreenPoint;
 @property (nonatomic, assign) BOOL didDrag;
@@ -9295,6 +9706,7 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     pill.autoresizingMask = UIViewAutoresizingFlexibleWidth |
                             UIViewAutoresizingFlexibleHeight;
     pill.userInteractionEnabled = NO;
+    self.pillView = pill;
     [self.view addSubview:pill];
 
     UILabel *label = [[UILabel alloc] initWithFrame:self.view.bounds];
@@ -9319,6 +9731,12 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
         [[UIPanGestureRecognizer alloc] initWithTarget:self
                                                 action:@selector(handlePan:)];
     [self.view addGestureRecognizer:pan];
+}
+
+- (void)applyGlassStyle {
+    // 基准与创建处一致（圆角 20、底色 alpha 0.05、带描边）；
+    // contentView 蓝 tint 不动。
+    LCNPReapplyGlassStyle(self.pillView, 20.0, 0.05, YES);
 }
 
 - (void)handleTap {
@@ -9450,6 +9868,7 @@ typedef NS_ENUM(NSInteger, LCNPDesktopMode) {
                     [self clearLaunchVisuals];
                     [self.desktopWindow makeKeyAndVisible];
                 }
+                [self consumePendingTabIfNeeded];
                 [self refreshApps];
                 return;
             }
@@ -9495,6 +9914,7 @@ typedef NS_ENUM(NSInteger, LCNPDesktopMode) {
             if ([self consumePendingHomeDesktopIfNeeded]) {
                 return;
             }
+            [self consumePendingTabIfNeeded];
             [self refreshApps];
         } @catch (NSException *exception) {
             // 桌面装不上也不能影响宿主。
@@ -9607,7 +10027,7 @@ typedef NS_ENUM(NSInteger, LCNPDesktopMode) {
                         // 重排一遍图标/光泽/玻璃，表现为轻微掉帧。
                     } else {
                         self.lastRefreshSignature = [signature copy];
-                        [self.desktopViewController applyApps:apps];
+                        [self.desktopViewController applyApps:apps fromScan:YES];
                     }
                 } @catch (NSException *exception) {
                     // 刷新失败保持旧列表。
@@ -9625,6 +10045,12 @@ typedef NS_ENUM(NSInteger, LCNPDesktopMode) {
     void (^apply)(void) = ^{
         @try {
             [self.desktopViewController applyModuleSettings];
+            if ([self.escapeWindow.rootViewController
+                    isKindOfClass:[LCNPEscapeViewController class]]) {
+                [(LCNPEscapeViewController *)
+                    self.escapeWindow.rootViewController
+                    applyGlassStyle];
+            }
             [[LCNPFloatingBallManager sharedManager] applyEnabledSetting];
         } @catch (NSException *exception) {
             // 开关生效异常不崩。
@@ -9696,6 +10122,10 @@ typedef NS_ENUM(NSInteger, LCNPDesktopMode) {
 #pragma mark 悬浮球回调
 
 - (void)consumePendingTabIfNeeded {
+    // 桌面还没建时不消费：先删键再 selectTab 会把切页意图
+    // 吞掉（消息发给 nil）。保留键，installDesktop 建好
+    // 桌面后再消费（与 pendingHomeDesktop 的守卫一致）。
+    if (self.desktopViewController == nil) return;
     NSUserDefaults *defaults = [LCNPEnv pluginDefaults];
     NSString *key = [LCNPDefaultsPrefix stringByAppendingString:@"pendingTab"];
     id pending = [defaults objectForKey:key];
@@ -10154,6 +10584,12 @@ typedef NS_ENUM(NSInteger, LCNPDesktopMode) {
 - (void)showEscapeWindow {
     @try {
         if (self.escapeWindow != nil) {
+            if ([self.escapeWindow.rootViewController
+                    isKindOfClass:[LCNPEscapeViewController class]]) {
+                [(LCNPEscapeViewController *)
+                    self.escapeWindow.rootViewController
+                    applyGlassStyle];
+            }
             self.escapeWindow.hidden = NO;
             return;
         }

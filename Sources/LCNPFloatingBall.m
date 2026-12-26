@@ -1,15 +1,17 @@
 // LCNPFloatingBall.m
-// LC原生插件（LC-iOSNative）v1.2
+// LC原生插件（LC-iOSNative）
 // 悬浮球：原液态玻璃白环红点外观（照三合一原球：内圈白环+中心红点，
 // 默认 60pt，竖列图标跟随设置大小与球同大，大小/不透明度/贴边露半/
 // 闲置隐藏/红点闪烁设置恢复，旧键名尊重旧存值）+ 新功能：
 // - 单击展开/收起竖列（圆图标与球同大、同轴居中，默认排在球上方），
-//   点当前软件留在该软件、点其他切换、首页回桌面、首页下方设置进设置页，点后收起；
+//   点当前软件留在该软件、点其他切换、首页回桌面，点后收起；
+//   设置齿轮整链有意暂时隐藏（代码保留可恢复，当前竖列无齿轮）；
 //   竖列应用图标右上角红叉、长按竖列应用图标都真关闭该应用
 //   （长按只限竖列列表里的应用图标，别处长按不变）；
 // - 双击只开应用切换卡、不展开竖列；长按 0.5 秒关闭全部应用回桌面（中等震动）；
 // - 拖动松手按速度投影吸附左/右/上/下四边；
-// - 闲置先贴边露半、再直接完全隐藏（无淡化），摸屏幕任意处恢复。
+// - 闲置先贴边露半、再完全隐藏（0.25 秒淡出，Reduce Motion
+//   时直接隐藏），摸屏幕任意处恢复。
 
 #import "LCNPFloatingBall.h"
 #import "LCNPCommon.h"
@@ -20,42 +22,9 @@
 #import <objc/message.h>
 #import <objc/runtime.h>
 
+
 static const CGFloat LCNPFloatingButtonEdgeMargin = 8.0;
 static const NSTimeInterval LCNPFloatingButtonLongPressDelay = 0.5;
-
-/// 三合一原球的玻璃壳：原生 UIGlassEffect（Regular）无额外高光/描边/
-/// 白底装饰；旧系统退薄材质。通用液态玻璃助手带的高光渐变+边缘描边
-/// 不是原球样式，球本体不用。
-static UIVisualEffectView *LCNPCreateOriginalBallGlassView(CGFloat diameter) {
-    UIVisualEffect *effect = nil;
-    @try {
-        Class glassClass = NSClassFromString(@"UIGlassEffect");
-        SEL factory = NSSelectorFromString(@"effectWithStyle:");
-        if (glassClass != Nil && [glassClass respondsToSelector:factory]) {
-            // UIGlassEffectStyleRegular = 0
-            id glassEffect = ((id (*)(id, SEL, NSInteger))objc_msgSend)(
-                glassClass, factory, 0);
-            if ([glassEffect isKindOfClass:[UIVisualEffect class]]) {
-                @try {
-                    [glassEffect setValue:@NO forKey:@"interactive"];
-                } @catch (NSException *exception) {
-                }
-                effect = (UIVisualEffect *)glassEffect;
-            }
-        }
-    } @catch (NSException *exception) {
-    }
-    if (effect == nil) {
-        effect = [UIBlurEffect
-            effectWithStyle:UIBlurEffectStyleSystemThinMaterial];
-    }
-    UIVisualEffectView *view =
-        [[UIVisualEffectView alloc] initWithEffect:effect];
-    view.backgroundColor = [UIColor clearColor];
-    view.layer.cornerRadius = diameter / 2.0;
-    view.clipsToBounds = YES;
-    return view;
-}
 
 typedef NS_ENUM(NSInteger, LCNPFloatingBallIdleStage) {
     LCNPFloatingBallIdleStageNormal = 0,
@@ -225,6 +194,7 @@ static IMP LCNPFloatingBallOriginalSendEventIMP = NULL;
 - (void)layoutBallAnimated:(BOOL)animated;
 - (void)hideForIdle;
 - (void)performLongPress;
+- (void)refreshFloatingBallVisibility;
 @end
 
 @implementation LCNPFloatingBallManager
@@ -264,10 +234,11 @@ static IMP LCNPFloatingBallOriginalSendEventIMP = NULL;
 
 #pragma mark 安装与显隐
 
-- (void)syncHostGuestVisible:(BOOL)guestVisible {
+// 显隐只看开关+闲置态（桌面与应用内都显示），不看客体是否
+// 可见：此入口只是客体轮询的定时刷新，改名说清语义。
+- (void)refreshFloatingBallVisibility {
     dispatch_async(dispatch_get_main_queue(), ^{
         @try {
-            (void)guestVisible;
             [self refreshVisibility];
         } @catch (NSException *exception) {
         }
@@ -504,8 +475,9 @@ static void LCNPInstallScreenTouchHook(BOOL observeGuestTouch) {
     if (!self.enabledCached || self.window == nil || self.idleHidden ||
         self.dockExpanded ||
         ![LCNPSettings floatingBallIdleHideEnabled]) return;
-    // 闲置时间线：贴边露半（贴边开关开时，设置秒）→ 直接完全隐藏
-    // （设置秒，默认露半 5 秒、隐藏 10 秒），无淡化阶段。隐藏等待比
+    // 闲置时间线：贴边露半（贴边开关开时，设置秒）→ 完全隐藏
+    // （设置秒，默认露半 5 秒、隐藏 10 秒；隐藏时 0.25 秒淡出，
+    // Reduce Motion 直接隐藏）。隐藏等待比
     // 贴边短时至少排在贴边后 1 秒，不跳过露半；贴边关时按设置秒。
     NSTimeInterval edgeDelay = [LCNPSettings floatingBallEdgeSnapEnabled]
         ? [LCNPSettings floatingBallEdgeSnapDelay]
@@ -621,8 +593,9 @@ static void LCNPInstallScreenTouchHook(BOOL observeGuestTouch) {
     ball.layer.shadowRadius = 10.0;
     ball.layer.shadowOffset = CGSizeMake(0, 3);
 
-    // 原球（照三合一）：玻璃壳 + 内圈白环 + 中心红点。
-    UIVisualEffectView *glass = LCNPCreateOriginalBallGlassView(diameter);
+    // 原球：统一液态玻璃壳（同 Dock/设置通透度）+ 内圈白环 + 中心红点。
+    UIVisualEffectView *glass =
+        LCNPStyleGlass(LCNPCreateLiquidGlassView(diameter / 2.0));
     glass.frame = ball.bounds;
     glass.userInteractionEnabled = NO;
     [ball addSubview:glass];
@@ -677,6 +650,8 @@ static void LCNPInstallScreenTouchHook(BOOL observeGuestTouch) {
 
 - (void)applyBallAppearance {
     if (self.ball == nil) return;
+    // 玻璃开关/通透度改后球壳即时跟随（幂等重套）。
+    LCNPStyleGlass(self.ballGlassView);
     CGFloat diameter = [self ballDiameter];
     if (fabs(diameter - self.appliedBallDiameter) > 0.5) {
         CGPoint center = self.ball.center;
@@ -1156,7 +1131,13 @@ static const CGFloat LCNPdockItemSpacing = 10.0;
 - (NSString *)signatureForDockApps:(NSArray<LCNPAppModel *> *)apps {
     NSMutableArray<NSString *> *keys = [NSMutableArray array];
     for (LCNPAppModel *app in apps) {
-        [keys addObject:app.folderName ?: app.bundleId ?: @""];
+        // 名字/自定义图标版本/应用版本入签名：展开期间改名、
+        // 换图标、更新换图标都要重建，不显示旧图标旧名。
+        [keys addObject:[NSString stringWithFormat:@"%@#%@#%.0f#%@",
+            app.folderName ?: app.bundleId ?: @"",
+            app.effectiveDisplayName ?: @"",
+            app.customIconVersion,
+            app.versionString ?: @""]];
     }
     // 直径与窗口几何入签名：球大小或横竖屏改了，展开中的
     // 竖列也要按新大小/新高度/新球心重建。
@@ -1179,7 +1160,7 @@ static const CGFloat LCNPdockItemSpacing = 10.0;
     button.layer.shadowOffset = CGSizeMake(0, 4);
     CGFloat itemDiameter = [self dockItemDiameter];
     UIVisualEffectView *glass =
-        LCNPCreateLiquidGlassView(itemDiameter / 2.0);
+        LCNPStyleGlass(LCNPCreateLiquidGlassView(itemDiameter / 2.0));
     glass.frame = CGRectMake(0, 0, itemDiameter, itemDiameter);
     glass.userInteractionEnabled = NO;
     // 清透液态玻璃：不加深灰/黑 tint，背景色彩透出来。
@@ -1252,7 +1233,7 @@ static const CGFloat LCNPdockItemSpacing = 10.0;
             button.layer.shadowRadius = 10.0;
             button.layer.shadowOffset = CGSizeMake(0, 4);
             UIVisualEffectView *glass =
-                LCNPCreateLiquidGlassView(itemDiameter / 2.0);
+                LCNPStyleGlass(LCNPCreateLiquidGlassView(itemDiameter / 2.0));
             glass.frame = CGRectMake(0, 0, itemDiameter, itemDiameter);
             glass.userInteractionEnabled = NO;
             [button addSubview:glass];
@@ -1372,14 +1353,16 @@ static const CGFloat LCNPdockItemSpacing = 10.0;
     CGFloat shift = [self dockOnLeft] ? -10.0 : 10.0;
     NSUInteger order = 0;
     for (UIView *subview in self.dockView.subviews) {
-        if (![subview isKindOfClass:[UIButton class]] ||
-            subview.tag >= 1000) continue;
+        // 红叉/分隔点跟所属图标同批入场，不先于图标全显。
+        BOOL isItemButton = [subview isKindOfClass:[UIButton class]] &&
+            subview.tag < 1000;
+        NSUInteger itemOrder = isItemButton ? order : (order > 0 ? order - 1 : 0);
         subview.alpha = 0.0;
         subview.transform = CGAffineTransformConcat(
             CGAffineTransformMakeScale(0.7, 0.7),
             CGAffineTransformMakeTranslation(shift, 0));
         [UIView animateWithDuration:0.34
-                              delay:order * 0.045
+                              delay:itemOrder * 0.045
              usingSpringWithDamping:0.72
               initialSpringVelocity:0.4
                             options:UIViewAnimationOptionAllowUserInteraction
@@ -1387,7 +1370,7 @@ static const CGFloat LCNPdockItemSpacing = 10.0;
             subview.alpha = 1.0;
             subview.transform = CGAffineTransformIdentity;
         } completion:nil];
-        order++;
+        if (isItemButton) order++;
     }
 }
 

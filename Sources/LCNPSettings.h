@@ -175,11 +175,6 @@ typedef NS_ENUM(NSInteger, LCNPDesktopLayoutMode) {
 @property (nonatomic, copy, nullable) void (^onOpenApp)(LCNPAppModel *app);
 @property (nonatomic, copy, nullable) void (^onRefreshSources)
     (void (^completion)(BOOL success, NSString *_Nullable errorMessage));
-/// 点「更新」/进度圈：转交软件源同一更新动作（入队/暂停/续传/重试）。
-@property (nonatomic, copy, nullable) void (^onPerformSourceUpdate)
-    (NSString *bundleID, NSString *_Nullable version,
-     void (^completion)(NSDictionary *_Nullable state,
-                        NSString *_Nullable errorMessage));
 /// 查该更新下载状态给进度圈（无任务返回 nil）。
 @property (nonatomic, copy, nullable) NSDictionary *_Nullable
     (^onQuerySourceUpdateState)(NSString *bundleID,

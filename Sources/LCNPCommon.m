@@ -1,5 +1,5 @@
 // LCNPCommon.m
-// LC原生插件（LC-iOSNative）v1.3
+// LC原生插件（LC-iOSNative）
 
 #import "LCNPCommon.h"
 #import <objc/message.h>
@@ -9,6 +9,7 @@
 #import <ImageIO/ImageIO.h>
 #import <CommonCrypto/CommonDigest.h>
 #include <string.h>
+#include <stdlib.h>
 
 NSString *const LCNPVersion = @"1.4";
 NSString *const LCNPDisplayName = @"LC原生插件（LC-iOSNative）";
@@ -132,6 +133,180 @@ BOOL LCNPAppearanceIsDark(UITraitCollection *traits) {
     return NO;
 }
 
+#pragma mark - 全局外观风格（统一实现，各文件勿再复制）
+
+// 外观助手统一导出：Desktop/Guest/Settings/FloatingBall 共用这一份，
+// 键名/默认值/遮罩逻辑只维护此处。头文件未同步前，各文件用同签名
+// extern 声明兼容（签名以本处为准）。
+// 默认开、通透度 50（基准即截图液态玻璃清透档）、圆角标准；存值双写
+// 应用组+standard，读取同口径（应用组优先，standard 兜底）。
+extern NSInteger LCNPLaunchAnimationStyle(void);
+
+id LCNPStyleStored(NSString *suffix) {
+    NSString *key = [LCNPDefaultsPrefix stringByAppendingString:suffix];
+    id value = [[LCNPEnv pluginDefaults] objectForKey:key];
+    if (![value isKindOfClass:[NSNumber class]]) {
+        value = [[NSUserDefaults standardUserDefaults] objectForKey:key];
+    }
+    return [value isKindOfClass:[NSNumber class]] ? value : nil;
+}
+BOOL LCNPStyleGlassEnabled(void) {
+    id value = LCNPStyleStored(@"appearance.glassEnabled");
+    return value ? [value boolValue] : YES;
+}
+CGFloat LCNPStyleTransparency(void) {
+    id value = LCNPStyleStored(@"appearance.glassTransparency");
+    if (!value) return 50;
+    return MIN(100.0, MAX(0.0, [value doubleValue]));
+}
+CGFloat LCNPStyleCorner(CGFloat radius) {
+    id value = LCNPStyleStored(@"appearance.cornerStyle");
+    NSInteger style = value ? [value integerValue] : 1;
+    CGFloat factor = (style == 0 ? 0.72 : (style == 2 ? 1.32 : 1.0));
+    return radius * factor;
+}
+CGFloat LCNPStyleFontScale(void) {
+    id value = LCNPStyleStored(@"appearance.displaySize");
+    NSInteger style = value ? [value integerValue] : 1;
+    return style == 0 ? 0.9 : (style == 2 ? 1.1 : 1.0);
+}
+NSInteger LCNPStyleNavBarColorIndex(void) {
+    id value = LCNPStyleStored(@"appearance.navBarColor");
+    NSInteger index = value ? [value integerValue] : 0;
+    return (index >= 0 && index <= 5) ? index : 0;
+}
+NSString *LCNPStyleNavBarColorName(NSInteger index) {
+    // 函数内钳制：新调用方传未钳制值也不越界。
+    NSInteger clamped = MIN(5, MAX(0, index));
+    return @[@"跟随系统", @"蓝色", @"紫色", @"粉色", @"绿色",
+             @"橙色"][clamped];
+}
+UIColor *LCNPStyleNavBarColorForIndex(NSInteger index) {
+    switch (index) {
+        case 1: return [UIColor systemBlueColor];
+        case 2: return [UIColor systemPurpleColor];
+        case 3: return [UIColor systemPinkColor];
+        case 4: return [UIColor systemGreenColor];
+        case 5: return [UIColor systemOrangeColor];
+        default: return nil;
+    }
+}
+UIColor *LCNPStyleNavBarColor(void) {
+    return LCNPStyleNavBarColorForIndex(LCNPStyleNavBarColorIndex());
+}
+NSInteger LCNPStyleAnimationSpeedIndex(void) {
+    id value = LCNPStyleStored(@"appearance.animationSpeed");
+    NSInteger index = value ? [value integerValue] : 1;
+    return (index >= 0 && index <= 2) ? index : 1;
+}
+CGFloat LCNPStyleAnimationSpeedFactor(void) {
+    NSInteger index = LCNPStyleAnimationSpeedIndex();
+    return index == 0 ? 0.8 : (index == 2 ? 1.25 : 1.0);
+}
+
+// 进应用动画样式：0 原生展开（默认）/ 1 淡入淡出 / 2 关闭。
+// 新键双写应用组+standard；无新键时按旧开关迁移：
+// 原开=原生展开，原关=关闭，旧用户观感不变。旧开关与
+// LCNPSettings launchAnimationEnabled 同口径（只读应用组域、
+// 未存默认开），此处直读免 Common 反向依赖 Settings。
+NSInteger LCNPLaunchAnimationStyle(void) {
+    @try {
+        for (NSUserDefaults *defaults in
+             @[[LCNPEnv pluginDefaults],
+               [NSUserDefaults standardUserDefaults]]) {
+            id value = [defaults
+                objectForKey:@"LCNP.launchAnimation.style"];
+            if ([value isKindOfClass:[NSNumber class]]) {
+                NSInteger style = [value integerValue];
+                return (style >= 0 && style <= 2) ? style : 0;
+            }
+        }
+        id legacy = [[LCNPEnv pluginDefaults] objectForKey:
+            [LCNPDefaultsPrefix
+                stringByAppendingString:@"module.launchAnimation"]];
+        if ([legacy isKindOfClass:[NSNumber class]]) {
+            return [legacy boolValue] ? 0 : 2;
+        }
+    } @catch (NSException *exception) {
+    }
+    return 0;
+}
+
+static const void *LCNPStyleGlassOriginalBackgroundKey =
+    &LCNPStyleGlassOriginalBackgroundKey;
+static const void *LCNPStyleGlassOriginalBorderKey =
+    &LCNPStyleGlassOriginalBorderKey;
+
+// 幂等：常驻玻璃视图改设置后可重套。遮罩先摘旧层再插，
+// 通透度按首次套用前的原始底色/边框色重算，不叠乘越套越透。
+UIVisualEffectView *LCNPStyleGlass(UIVisualEffectView *view) {
+    if (!view) return view;
+    @try {
+        id originalBackground = objc_getAssociatedObject(
+            view, LCNPStyleGlassOriginalBackgroundKey);
+        if (originalBackground == nil) {
+            originalBackground = view.backgroundColor ?: [NSNull null];
+            objc_setAssociatedObject(
+                view, LCNPStyleGlassOriginalBackgroundKey,
+                originalBackground, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            id originalBorder = view.layer.borderColor != NULL
+                ? [UIColor colorWithCGColor:view.layer.borderColor]
+                : [NSNull null];
+            objc_setAssociatedObject(
+                view, LCNPStyleGlassOriginalBorderKey, originalBorder,
+                OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        id originalBorder = objc_getAssociatedObject(
+            view, LCNPStyleGlassOriginalBorderKey);
+        UIView *oldOverlay = [view.contentView viewWithTag:9104];
+        [oldOverlay removeFromSuperview];
+        view.backgroundColor =
+            [originalBackground isKindOfClass:[UIColor class]]
+                ? originalBackground : nil;
+        view.layer.borderColor =
+            [originalBorder isKindOfClass:[UIColor class]]
+                ? [(UIColor *)originalBorder CGColor] : NULL;
+        CGFloat transparency = LCNPStyleTransparency();
+        if (!LCNPStyleGlassEnabled() || transparency < 50) {
+            CGFloat alpha = !LCNPStyleGlassEnabled()
+                ? 0.88 : (50 - transparency) / 50.0 * 0.38;
+            UIView *overlay = [[UIView alloc]
+                initWithFrame:view.contentView.bounds];
+            overlay.tag = 9104;
+            overlay.userInteractionEnabled = NO;
+            overlay.backgroundColor = [[UIColor systemBackgroundColor]
+                colorWithAlphaComponent:alpha];
+            overlay.autoresizingMask =
+                UIViewAutoresizingFlexibleWidth |
+                UIViewAutoresizingFlexibleHeight;
+            [view.contentView insertSubview:overlay atIndex:0];
+        } else if (transparency > 50) {
+            CGFloat factor = 1.0 - (transparency - 50) / 50.0 * 0.75;
+            CGFloat white = 0, alpha = 0;
+            if ([view.backgroundColor getWhite:&white alpha:&alpha]) {
+                view.backgroundColor = [UIColor colorWithWhite:white
+                                                         alpha:alpha * factor];
+            }
+            if (view.layer.borderColor) {
+                UIColor *border = [UIColor
+                    colorWithCGColor:view.layer.borderColor];
+                CGFloat borderWhite = 0, borderAlpha = 0;
+                if ([border getWhite:&borderWhite alpha:&borderAlpha]) {
+                    // 边缘高光描边衰减慢于底色，调透后仍留一线亮边。
+                    CGFloat borderFactor =
+                        1.0 - (transparency - 50) / 50.0 * 0.35;
+                    view.layer.borderColor = [UIColor
+                        colorWithWhite:borderWhite
+                                 alpha:borderAlpha * borderFactor].CGColor;
+                }
+            }
+        }
+    } @catch (NSException *exception) {
+    }
+    return view;
+}
+
+
 BOOL LCNPMethodSignaturesMatch(Method target, Method hook) {
     if (target == NULL || hook == NULL) return NO;
     const char *a = method_getTypeEncoding(target);
@@ -190,15 +365,6 @@ BOOL LCNPInstanceMethodSignatureMatches(Class cls, SEL selector,
     return method != NULL &&
         LCNPTypeEncodingMatches(method_getTypeEncoding(method), expected);
 }
-static BOOL LCNPClassMethodEncodingMatches(Class cls, SEL selector,
-                                           const char *expected) {
-    return LCNPClassMethodSignatureMatches(cls, selector, expected);
-}
-static BOOL LCNPInstanceMethodEncodingMatches(id target, SEL selector,
-                                              const char *expected) {
-    return LCNPInstanceMethodSignatureMatches([target class], selector,
-                                              expected);
-}
 
 #pragma mark - 防御式私有调用工具
 
@@ -217,7 +383,7 @@ BOOL LCNPCallBoolClassMethod(NSString *className, NSString *selectorName, BOOL f
         }
         SEL selector = NSSelectorFromString(selectorName);
         if (![cls respondsToSelector:selector] ||
-            !LCNPClassMethodEncodingMatches(cls, selector, "B@:|c@:")) {
+            !LCNPClassMethodSignatureMatches(cls, selector, "B@:|c@:")) {
             return fallback;
         }
         BOOL (*function)(id, SEL) = (BOOL (*)(id, SEL))objc_msgSend;
@@ -235,7 +401,7 @@ id LCNPCallObjectClassMethod(NSString *className, NSString *selectorName) {
         }
         SEL selector = NSSelectorFromString(selectorName);
         if (![cls respondsToSelector:selector] ||
-            !LCNPClassMethodEncodingMatches(cls, selector, "@@:")) {
+            !LCNPClassMethodSignatureMatches(cls, selector, "@@:")) {
             return nil;
         }
         id (*function)(id, SEL) = (id (*)(id, SEL))objc_msgSend;
@@ -252,7 +418,7 @@ id LCNPCallObjectInstanceMethod(id target, NSString *selectorName) {
         }
         SEL selector = NSSelectorFromString(selectorName);
         if (![target respondsToSelector:selector] ||
-            !LCNPInstanceMethodEncodingMatches(target, selector, "@@:")) {
+            !LCNPInstanceMethodSignatureMatches([target class], selector, "@@:")) {
             return nil;
         }
         id (*function)(id, SEL) = (id (*)(id, SEL))objc_msgSend;
@@ -269,7 +435,7 @@ BOOL LCNPCallVoidInstanceMethod(id target, NSString *selectorName) {
         }
         SEL selector = NSSelectorFromString(selectorName);
         if (![target respondsToSelector:selector] ||
-            !LCNPInstanceMethodEncodingMatches(target, selector, "v@:")) {
+            !LCNPInstanceMethodSignatureMatches([target class], selector, "v@:")) {
             return NO;
         }
         void (*function)(id, SEL) = (void (*)(id, SEL))objc_msgSend;
@@ -438,8 +604,8 @@ static char LCNPEdgeSwipeBackTriggeredKey;
     CGPathRef edgePath = [UIBezierPath
         bezierPathWithRoundedRect:edgeRect cornerRadius:radius].CGPath;
     self.edgeLayer.path = edgePath;
-    if (self.folderGlass) {
-        // 原生文件夹的亮边不是整圈同亮：上缘接住光、下缘只有
+    if (self.specularLayer != nil) {
+        // 亮边不是整圈同亮（文件夹/Dock/悬浮球同一口径）：上缘接住光、下缘只有
         // 一线折射回光，左右自然衰减。圆角矩形路径自左上起笔，
         // 前半段约合上/右缘，后半段约合下/左缘。
         self.specularLayer.frame = bounds;
@@ -451,6 +617,12 @@ static char LCNPEdgeSwipeBackTriggeredKey;
 @end
 
 static UIVisualEffect *LCNPLiquidGlassEffect(BOOL backdrop, BOOL folder) {
+    // 背景层要强模糊压住壁纸细节，与普通玻璃的清透分开：
+    // 直接走系统薄材质（比超薄更实），不套 UIGlass 清透档。
+    if (backdrop) {
+        return [UIBlurEffect
+            effectWithStyle:UIBlurEffectStyleSystemThinMaterial];
+    }
     @try {
         Class glassClass = NSClassFromString(@"UIGlassEffect");
         SEL factory = NSSelectorFromString(@"effectWithStyle:");
@@ -462,7 +634,7 @@ static UIVisualEffect *LCNPLiquidGlassEffect(BOOL backdrop, BOOL folder) {
             // UIGlassEffect 属性跨版本防御设置：清透、不要灰 tint。
             @try {
                 [effect setValue:[UIColor colorWithWhite:1.0
-                                                   alpha:folder ? 0.015 : 0.06]
+                                                   alpha:folder ? 0.01 : 0.025]
                           forKey:@"tintColor"];
             } @catch (NSException *exception) {
             }
@@ -479,7 +651,7 @@ static UIVisualEffect *LCNPLiquidGlassEffect(BOOL backdrop, BOOL folder) {
     // 旧系统退回：超薄材质本身最透，色彩能透出来。
     // 全部用自适应超薄材质跟随日夜间：浅色透亮、深色压暗，
     // 不再写死浅色材质（深色模式下玻璃发白刺眼）。
-    (void)backdrop; (void)folder;
+    (void)folder;
     return [UIBlurEffect effectWithStyle:
         UIBlurEffectStyleSystemUltraThinMaterial];
 }
@@ -491,14 +663,14 @@ static void LCNPDecorateLiquidGlassView(LCNPLiquidGlassView *view,
     view.glassCornerRadius = cornerRadius;
     view.folderGlass = folder;
     view.backgroundColor = [UIColor colorWithWhite:1.0
-                                             alpha:folder ? 0.018 : 0.05];
+                                             alpha:folder ? 0.01 : 0.025];
     view.layer.cornerRadius = cornerRadius;
     view.layer.cornerCurve = kCACornerCurveContinuous;
     view.clipsToBounds = YES;
     if (withBorder) {
-        view.layer.borderWidth = 0.5;
+        view.layer.borderWidth = 0.75;
         view.layer.borderColor = [UIColor colorWithWhite:1.0
-                                                   alpha:folder ? 0.24 : 0.42].CGColor;
+                                                   alpha:folder ? 0.55 : 0.75].CGColor;
     }
 
     CAGradientLayer *highlight = [CAGradientLayer layer];
@@ -516,10 +688,10 @@ static void LCNPDecorateLiquidGlassView(LCNPLiquidGlassView *view,
         highlight.endPoint = CGPointMake(0.5, 1.0);
     } else {
         highlight.colors = @[
-            (id)[UIColor colorWithWhite:1.0 alpha:0.34].CGColor,
-            (id)[UIColor colorWithWhite:1.0 alpha:0.10].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:0.42].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:0.12].CGColor,
             (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor,
-            (id)[UIColor colorWithWhite:1.0 alpha:0.14].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:0.16].CGColor,
         ];
         highlight.locations = @[@0.0, @0.22, @0.62, @1.0];
         highlight.startPoint = CGPointMake(0.08, 0.0);
@@ -534,15 +706,15 @@ static void LCNPDecorateLiquidGlassView(LCNPLiquidGlassView *view,
         CAShapeLayer *edge = [CAShapeLayer layer];
         edge.fillColor = [UIColor clearColor].CGColor;
         edge.strokeColor = [UIColor colorWithWhite:1.0
-                                             alpha:folder ? 0.20 : 0.58].CGColor;
-        edge.lineWidth = folder ? 0.75 : 1.0;
+                                             alpha:folder ? 0.45 : 0.78].CGColor;
+        edge.lineWidth = 1.0;
         [view.contentView.layer addSublayer:edge];
         view.edgeLayer = edge;
     }
-    if (folder) {
+    if (withBorder) {
         CAShapeLayer *specular = [CAShapeLayer layer];
         specular.fillColor = [UIColor clearColor].CGColor;
-        specular.strokeColor = [UIColor colorWithWhite:1.0 alpha:0.72].CGColor;
+        specular.strokeColor = [UIColor colorWithWhite:1.0 alpha:folder ? 0.72 : 0.88].CGColor;
         specular.lineWidth = 1.0;
         specular.strokeStart = 0.03;
         specular.strokeEnd = 0.47;
@@ -551,7 +723,7 @@ static void LCNPDecorateLiquidGlassView(LCNPLiquidGlassView *view,
         view.specularLayer = specular;
         CAShapeLayer *refraction = [CAShapeLayer layer];
         refraction.fillColor = [UIColor clearColor].CGColor;
-        refraction.strokeColor = [UIColor colorWithWhite:1.0 alpha:0.26].CGColor;
+        refraction.strokeColor = [UIColor colorWithWhite:1.0 alpha:folder ? 0.26 : 0.34].CGColor;
         refraction.lineWidth = 0.75;
         refraction.strokeStart = 0.55;
         refraction.strokeEnd = 0.96;
@@ -626,18 +798,23 @@ void LCNPApplyLiquidGlassEdge(UIView *view, CGFloat cornerRadius) {
     view.layer.cornerRadius = cornerRadius;
     view.layer.cornerCurve = kCACornerCurveContinuous;
     view.layer.borderWidth = 0.5;
-    view.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.50].CGColor;
+    view.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.72].CGColor;
     view.clipsToBounds = YES;
-    if ([view.layer.sublayers.firstObject.name
-            isEqualToString:@"LCNPLiquidGlassHighlight"]) {
-        view.layer.sublayers.firstObject.frame = view.bounds;
-        return;
+    for (CALayer *sublayer in view.layer.sublayers) {
+        if ([sublayer.name
+                isEqualToString:@"LCNPLiquidGlassHighlight"]) {
+            sublayer.frame = view.bounds;
+            sublayer.cornerRadius = cornerRadius;
+            sublayer.autoresizingMask =
+                kCALayerWidthSizable | kCALayerHeightSizable;
+            return;
+        }
     }
     CAGradientLayer *highlight = [CAGradientLayer layer];
     highlight.name = @"LCNPLiquidGlassHighlight";
     highlight.frame = view.bounds;
     highlight.colors = @[
-        (id)[UIColor colorWithWhite:1.0 alpha:0.30].CGColor,
+        (id)[UIColor colorWithWhite:1.0 alpha:0.38].CGColor,
         (id)[UIColor colorWithWhite:1.0 alpha:0.08].CGColor,
         (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor,
     ];
@@ -647,6 +824,8 @@ void LCNPApplyLiquidGlassEdge(UIView *view, CGFloat cornerRadius) {
     highlight.cornerRadius = cornerRadius;
     highlight.cornerCurve = kCACornerCurveContinuous;
     highlight.masksToBounds = YES;
+    highlight.autoresizingMask =
+        kCALayerWidthSizable | kCALayerHeightSizable;
     [view.layer insertSublayer:highlight atIndex:0];
 }
 
@@ -699,6 +878,24 @@ static void LCNPStoreIconForKey(UIImage *image, NSString *key) {
 // 应用组退回 Documents，与自定义图标同一口径），冷启动首帧前同步
 // 解码小图进内存缓存，首帧就是真图标；应用更新后键随版本/安装时间
 // 变，旧文件成孤儿由写入时顺带修剪。
+/// 应用组容器优先、Documents 兜底的基目录（图标缓存/自定义
+/// 图标共用同一口径，免两处推导漂移）。
+static NSURL *LCNPAppGroupOrDocumentsBaseURL(void) {
+    @try {
+        NSString *groupID = LCNPStringFromObject(
+            LCNPCallObjectClassMethod(@"LCSharedUtils", @"appGroupID"));
+        if (groupID.length > 0) {
+            NSURL *base = [[NSFileManager defaultManager]
+                containerURLForSecurityApplicationGroupIdentifier:groupID];
+            if (base != nil) return base;
+        }
+    } @catch (NSException *exception) {
+    }
+    return [[[NSFileManager defaultManager]
+        URLsForDirectory:NSDocumentDirectory
+               inDomains:NSUserDomainMask] firstObject];
+}
+
 static NSURL *LCNPDiskIconCacheDirectoryURL(BOOL creating) {
     static NSURL *cachedDirectory = nil;
     @synchronized ([LCNPAppModel class]) {
@@ -715,18 +912,7 @@ static NSURL *LCNPDiskIconCacheDirectoryURL(BOOL creating) {
     }
     NSURL *directory = nil;
     @try {
-        NSString *groupID = LCNPStringFromObject(
-            LCNPCallObjectClassMethod(@"LCSharedUtils", @"appGroupID"));
-        NSURL *base = nil;
-        if (groupID.length > 0) {
-            base = [[NSFileManager defaultManager]
-                containerURLForSecurityApplicationGroupIdentifier:groupID];
-        }
-        if (base == nil) {
-            base = [[[NSFileManager defaultManager]
-                URLsForDirectory:NSDocumentDirectory
-                       inDomains:NSUserDomainMask] firstObject];
-        }
+        NSURL *base = LCNPAppGroupOrDocumentsBaseURL();
         if (base != nil) {
             directory = [[base URLByAppendingPathComponent:@"LC-iOSNative"
                                                 isDirectory:YES]
@@ -900,13 +1086,17 @@ return self.isPluginSettings || self.isPluginAppStore ||
 
 - (NSString *)iconCacheKey {
     // 用应用包完整路径作键：同名/同 bundleId 多份拷贝也不能串图标，
-    // App 更新页曾全显示成同一个应用的图标。
+    // App 更新页曾全显示成同一个应用的图标。键再并入版本/build/
+    // 安装时间（与磁盘键同材料）：原地覆盖更新换图标后内存缓存
+    // 不再命中旧图，不用等进程重启或 FIFO 挤掉。
     NSString *identity = self.appURL.path.length > 0
         ? self.appURL.path
         : [NSString stringWithFormat:@"%@|%@",
               self.folderName ?: @"", self.bundleId ?: @""];
-    return [NSString stringWithFormat:@"%@|%ld", identity,
-            (long)LCNPPreferredIconStyle()];
+    return [NSString stringWithFormat:@"%@|%ld|%@|%@|%.0f", identity,
+            (long)LCNPPreferredIconStyle(), self.versionString ?: @"",
+            self.buildVersion ?: @"",
+            [self.installationDate timeIntervalSince1970]];
 }
 
 - (UIImage *)cachedIconImage {
@@ -939,10 +1129,8 @@ return self.isPluginSettings || self.isPluginAppStore ||
     }
     NSURL *directory = LCNPDiskIconCacheDirectoryURL(NO);
     if (directory == nil) return nil;
-    NSString *material = [NSString stringWithFormat:@"%@|%@|%@|%.0f",
-        [self iconCacheKey], self.versionString ?: @"",
-        self.buildVersion ?: @"",
-        [self.installationDate timeIntervalSince1970]];
+    // iconCacheKey 已含路径+明暗+版本/build/安装时间。
+    NSString *material = [self iconCacheKey];
     return [directory URLByAppendingPathComponent:
         [LCNPSHA256HexString(material)
             stringByAppendingPathExtension:@"png"]];
@@ -966,7 +1154,10 @@ return self.isPluginSettings || self.isPluginAppStore ||
         return cached;
     }
     if (![NSThread isMainThread]) {
-        return nil;
+        // 后台不碰 UIKit 生成：已生成过的共享占位直接给，
+        // 还没生成过才返回 nil（调用方有兜底），与头文件
+        // 「后台只返回缓存或占位」口径一致。
+        return [self placeholderIconImage];
     }
     UIImage *image = [self loadIconImage];
     if (image != nil) {
@@ -983,7 +1174,7 @@ return self.isPluginSettings || self.isPluginAppStore ||
     @try {
         SEL selector = NSSelectorFromString(@"generateIconForBundleURL:style:hasBorder:");
         if (self.appURL != nil && [UIImage respondsToSelector:selector] &&
-            LCNPClassMethodEncodingMatches([UIImage class], selector,
+            LCNPClassMethodSignatureMatches([UIImage class], selector,
                                            "@@:@qB|@@:@qc")) {
             id (*function)(id, SEL, NSURL *, NSInteger, BOOL) =
                 (id (*)(id, SEL, NSURL *, NSInteger, BOOL))objc_msgSend;
@@ -1213,6 +1404,40 @@ static NSString *LCNPLegacyBaselineValue(NSDictionary *table,
     return nil;
 }
 
+/// 源信息按包名+文件夹认这一份，包名键只在它记的正是这一份/
+/// 没记文件夹时兜底，防同包名多份串简介（对账/记录共用）。
+static NSDictionary *LCNPSourceInfoForApp(NSDictionary *infos,
+                                          LCNPAppModel *app) {
+    NSString *infoKey = [NSString stringWithFormat:@"%@|%@",
+        app.bundleId ?: @"", app.folderName ?: @""];
+    NSDictionary *info = infos[infoKey];
+    if (info == nil && app.bundleId.length > 0) {
+        NSDictionary *byBundle = infos[app.bundleId];
+        NSString *infoFolder =
+            LCNPStringFromObject(byBundle[@"folderName"]);
+        if (infoFolder.length == 0 ||
+            [infoFolder isEqualToString:app.folderName ?: @""]) {
+            info = byBundle;
+        }
+    }
+    return [info isKindOfClass:[NSDictionary class]] ? info : nil;
+}
+
+/// 更新记录是否属于这一份拷贝：新键精确命中，或文件夹+包名
+/// 都对上（同包名别份不许连带清/吞）。
+static BOOL LCNPUpdateRecordMatchesApp(NSDictionary *record,
+                                       LCNPAppModel *app,
+                                       NSString *key) {
+    if ([LCNPStringFromObject(record[@"key"]) isEqualToString:key]) {
+        return YES;
+    }
+    return app.folderName.length > 0 &&
+        [LCNPStringFromObject(record[@"folderName"])
+            isEqualToString:app.folderName] &&
+        [LCNPStringFromObject(record[@"bundleId"])
+            isEqualToString:app.bundleId ?: @""];
+}
+
 NSComparisonResult LCNPCompareVersions(NSString *left, NSString *right) {
     NSString *a = [left stringByTrimmingCharactersInSet:
         [NSCharacterSet whitespaceAndNewlineCharacterSet]] ?: @"";
@@ -1249,7 +1474,25 @@ NSComparisonResult LCNPCompareVersions(NSString *left, NSString *right) {
     if (aPre != bPre) {
         return aPre ? NSOrderedAscending : NSOrderedDescending;
     }
-    return [a compare:b options:NSNumericSearch];
+    // 数字段全等后先规范化尾随 .0：1.0 与 1.0.0 是同一版，
+    // 不能因长串胜出误报更新/误亮蓝点。后缀（-beta/b2）保留比。
+    NSString *(^normalized)(NSString *) = ^NSString *(NSString *version) {
+        NSRange dash = [version rangeOfString:@"-"];
+        NSString *core = dash.location == NSNotFound
+            ? version : [version substringToIndex:dash.location];
+        NSString *suffix = dash.location == NSNotFound
+            ? @"" : [version substringFromIndex:dash.location];
+        NSMutableArray<NSString *> *parts =
+            [[core componentsSeparatedByString:@"."] mutableCopy];
+        while (parts.count > 1 &&
+               [parts.lastObject isEqualToString:@"0"]) {
+            [parts removeLastObject];
+        }
+        return [[parts componentsJoinedByString:@"."]
+            stringByAppendingString:suffix];
+    };
+    return [normalized(a) compare:normalized(b)
+                          options:NSNumericSearch];
 }
 
 BOOL LCNPVersionIsNewer(NSString *candidate, NSString *current) {
@@ -1414,6 +1657,9 @@ NSDictionary<NSString *, NSDictionary *> *LCNPStoredSourceAppInfos(void) {
 
 void LCNPStoreSourceAppInfos(NSDictionary<NSString *, NSDictionary *> *infos) {
     if (infos == nil) return;
+    // 与对账/记录/标记同一把锁：源刷新（可能后台）与桌面
+    // 对账并发读-改-写 updateRecords 不能互相覆盖。
+    @synchronized ([LCNPEnv class]) {
     @try {
         NSUserDefaults *defaults = [LCNPEnv pluginDefaults];
         [defaults setObject:infos
@@ -1428,7 +1674,8 @@ void LCNPStoreSourceAppInfos(NSDictionary<NSString *, NSDictionary *> *infos) {
             if (info == nil) continue;
             NSString *infoVersion = LCNPStringFromObject(info[@"version"]);
             NSString *toVersion = LCNPStringFromObject(record[@"toVersion"]);
-            if (infoVersion.length > 0 && toVersion.length > 0 &&
+            // 版本一致才回填：任一为空都不能确认是同一版，不写。
+            if (infoVersion.length == 0 || toVersion.length == 0 ||
                 LCNPCompareVersions(infoVersion, toVersion) != NSOrderedSame) {
                 continue;
             }
@@ -1443,6 +1690,7 @@ void LCNPStoreSourceAppInfos(NSDictionary<NSString *, NSDictionary *> *infos) {
         if (changed) LCNPSaveUpdateRecords(records);
     } @catch (NSException *exception) {
         // 存不下不影响源列表本身。
+    }
     }
 }
 
@@ -1632,16 +1880,9 @@ void LCNPReconcileInstalledAppsForUpdates(NSArray<LCNPAppModel *> *apps) {
             }
         }
         for (LCNPAppModel *app in byKey.allValues) {
-            if (app.isPluginPseudoApp) {
-                app.hasUpdatedBlueDot = NO;
-                continue;
-            }
+            // byKey 入选时已过滤伪应用/空键/空版本，此处不重判。
             NSString *key = LCNPUpdateKeyForApp(app);
             NSString *current = app.versionString ?: @"";
-            if (key.length == 0 || current.length == 0) {
-                app.hasUpdatedBlueDot = NO;
-                continue;
-            }
             NSString *knownVersion =
                 LCNPLegacyBaselineValue(known, app, key);
             NSString *openedVersion =
@@ -1707,13 +1948,7 @@ void LCNPReconcileInstalledAppsForUpdates(NSArray<LCNPAppModel *> *apps) {
                 BOOL exists = NO;
                 for (NSDictionary *record in records) {
                     BOOL sameCopy =
-                        [LCNPStringFromObject(record[@"key"])
-                            isEqualToString:key] ||
-                        ([LCNPStringFromObject(record[@"bundleId"])
-                             isEqualToString:app.bundleId ?: @""] &&
-                         [LCNPStringFromObject(record[@"folderName"])
-                             isEqualToString:app.folderName ?: @""] &&
-                         app.folderName.length > 0);
+                        LCNPUpdateRecordMatchesApp(record, app, key);
                     if (sameCopy &&
                         [LCNPStringFromObject(record[@"toVersion"])
                             isEqualToString:current]) {
@@ -1722,23 +1957,8 @@ void LCNPReconcileInstalledAppsForUpdates(NSArray<LCNPAppModel *> *apps) {
                     }
                 }
                 if (!exists) {
-                    // 源信息先按包名+文件夹认这一份，包名键只在
-                    // 它记的正是这一份/没记文件夹时兜底，防串简介。
-                    NSString *infoKey = [NSString stringWithFormat:
-                        @"%@|%@", app.bundleId ?: @"",
-                        app.folderName ?: @""];
-                    NSDictionary *info = sourceInfos[infoKey];
-                    if (info == nil && app.bundleId.length > 0) {
-                        NSDictionary *byBundle =
-                            sourceInfos[app.bundleId];
-                        NSString *infoFolder =
-                            LCNPStringFromObject(byBundle[@"folderName"]);
-                        if (infoFolder.length == 0 ||
-                            [infoFolder isEqualToString:
-                                app.folderName ?: @""]) {
-                            info = byBundle;
-                        }
-                    }
+                    NSDictionary *info =
+                        LCNPSourceInfoForApp(sourceInfos, app);
                     NSString *description = @"";
                     if (info != nil &&
                         LCNPCompareVersions(
@@ -1777,13 +1997,7 @@ void LCNPReconcileInstalledAppsForUpdates(NSArray<LCNPAppModel *> *apps) {
             BOOL hasUnopenedRecord = NO;
             for (NSDictionary *record in records) {
                 BOOL sameCopy =
-                    [LCNPStringFromObject(record[@"key"])
-                        isEqualToString:key] ||
-                    (app.folderName.length > 0 &&
-                     [LCNPStringFromObject(record[@"folderName"])
-                         isEqualToString:app.folderName] &&
-                     [LCNPStringFromObject(record[@"bundleId"])
-                         isEqualToString:app.bundleId ?: @""]);
+                    LCNPUpdateRecordMatchesApp(record, app, key);
                 if (sameCopy &&
                     [LCNPStringFromObject(record[@"toVersion"])
                         isEqualToString:current] &&
@@ -1836,30 +2050,13 @@ void LCNPRecordInstalledUpdate(LCNPAppModel *app,
         for (NSInteger i = (NSInteger)records.count - 1; i >= 0; i--) {
             NSDictionary *record = records[i];
             BOOL sameCopy =
-                [LCNPStringFromObject(record[@"key"])
-                    isEqualToString:key] ||
-                (app.folderName.length > 0 &&
-                 [LCNPStringFromObject(record[@"folderName"])
-                     isEqualToString:app.folderName] &&
-                 [LCNPStringFromObject(record[@"bundleId"])
-                     isEqualToString:app.bundleId ?: @""]);
+                LCNPUpdateRecordMatchesApp(record, app, key);
             if (sameCopy) {
                 [records removeObjectAtIndex:(NSUInteger)i];
             }
         }
         NSDictionary *infos = LCNPStoredSourceAppInfos();
-        NSString *infoKey = [NSString stringWithFormat:@"%@|%@",
-            app.bundleId ?: @"", app.folderName ?: @""];
-        NSDictionary *info = infos[infoKey];
-        if (info == nil && app.bundleId.length > 0) {
-            NSDictionary *byBundle = infos[app.bundleId];
-            NSString *infoFolder =
-                LCNPStringFromObject(byBundle[@"folderName"]);
-            if (infoFolder.length == 0 ||
-                [infoFolder isEqualToString:app.folderName ?: @""]) {
-                info = byBundle;
-            }
-        }
+        NSDictionary *info = LCNPSourceInfoForApp(infos, app);
         NSString *description = @"";
         if (info != nil &&
             LCNPCompareVersions(LCNPStringFromObject(info[@"version"]),
@@ -1935,23 +2132,19 @@ void LCNPMarkAppOpenedForUpdates(LCNPAppModel *app) {
     @synchronized ([LCNPEnv class]) {
     @try {
         NSString *current = app.versionString ?: @"";
-        // 新键（包名|文件夹|名称）与旧键都清基线；记录只清
-        // 这一份拷贝的，同包名别份未打开记录不许连带清掉。
-        NSMutableSet<NSString *> *keys = [NSMutableSet set];
+        // 只写新键（包名|文件夹|名称）这一份的基线，绝不回写
+        // bundleId/folderName 旧裸键：旧键只读迁移，回写会让同
+        // 包名别份拷贝对账读到这份的版本，吞掉它的更新/蓝点。
+        // 记录也只清这一份拷贝的。
         NSString *ownKey = LCNPUpdateKeyForApp(app);
-        if (ownKey.length > 0) [keys addObject:ownKey];
-        if (app.bundleId.length > 0) [keys addObject:app.bundleId];
-        if (app.folderName.length > 0) [keys addObject:app.folderName];
-        if (keys.count == 0) return;
+        if (ownKey.length == 0) return;
         NSMutableDictionary *lastOpened =
             LCNPMutableDefaultsDictionary(@"lastOpenedVersionsV2");
         NSMutableDictionary *known =
             LCNPMutableDefaultsDictionary(@"knownInstalledVersionsV2");
         if (current.length > 0) {
-            for (NSString *key in keys) {
-                lastOpened[key] = current;
-                known[key] = current;
-            }
+            lastOpened[ownKey] = current;
+            known[ownKey] = current;
         }
         NSUserDefaults *defaults = [LCNPEnv pluginDefaults];
         [defaults setObject:lastOpened
@@ -2093,8 +2286,27 @@ static NSString *LCNPAppInfoHostPlistPath(id target) {
     return [bundlePath stringByAppendingPathComponent:@"LCAppInfo.plist"];
 }
 
+static Method LCNPAppInfoDirectInstanceMethod(Class cls, SEL selector) {
+    if (cls == Nil || selector == NULL) return NULL;
+    unsigned int count = 0;
+    Method *methods = class_copyMethodList(cls, &count);
+    Method found = NULL;
+    for (unsigned int i = 0; i < count; i++) {
+        if (method_getName(methods[i]) == selector) {
+            found = methods[i];
+            break;
+        }
+    }
+    if (methods != NULL) free(methods);
+    return found;
+}
+
+// 登记插件外部改动：同时记改前磁盘值。无基线实例（钩子
+// 安装前已创建）save 合并时靠它分辨：内存==改前值是宿主
+// 旧内存（磁盘优先），内存既非改前也非登记值是宿主刚改
+// （宿主优先，保守不盖）。连写多次时保留最初的改前值。
 static void LCNPAppInfoRecordExternalWrite(NSString *path, NSString *key,
-                                           id value) {
+                                           id value, id previousValue) {
     if (path.length == 0 || key.length == 0) return;
     @synchronized ([LCNPEnv class]) {
         if (LCNPAppInfoExternalWrites == nil) {
@@ -2105,7 +2317,22 @@ static void LCNPAppInfoRecordExternalWrite(NSString *path, NSString *key,
             writes = [NSMutableDictionary dictionary];
             LCNPAppInfoExternalWrites[path] = writes;
         }
-        writes[key] = value != nil ? [value copy] : [NSNull null];
+        id previous = previousValue != nil
+            ? [previousValue copy] : [NSNull null];
+        NSDictionary *existing = writes[key];
+        if ([existing isKindOfClass:[NSDictionary class]] &&
+            LCNPAppInfoValuesEqual(
+                existing[@"value"] == [NSNull null]
+                    ? nil : existing[@"value"],
+                previousValue)) {
+            // 上一笔登记值正是本笔改前值：链式连写，改前值
+            // 仍认最初那份，宿主旧内存才对得上。
+            previous = existing[@"previous"] ?: previous;
+        }
+        writes[key] = @{
+            @"value": value != nil ? [value copy] : [NSNull null],
+            @"previous": previous,
+        };
     }
 }
 
@@ -2134,15 +2361,28 @@ static void LCNPAppInfoMergeBeforeSave(id target) {
             if (LCNPAppInfoValuesEqual(memoryValue, diskValue)) continue;
             BOOL hostChanged = baseline != nil &&
                 !LCNPAppInfoValuesEqual(memoryValue, baseline[key]);
-            id recorded = external[key];
+            NSDictionary *recordedEntry = external[key];
+            id recorded = [recordedEntry isKindOfClass:[NSDictionary class]]
+                ? recordedEntry[@"value"] : nil;
             BOOL externalRecorded = recorded != nil &&
                 ((recorded == [NSNull null] && diskValue == nil) ||
                  LCNPAppInfoValuesEqual(diskValue, recorded));
             BOOL diskChanged = baseline != nil &&
                 !LCNPAppInfoValuesEqual(diskValue, baseline[key]);
+            // 无基线保守：只有内存仍等于插件改前磁盘值（确证
+            // 宿主旧内存）才让磁盘盖；内存已是第三个值说明
+            // 宿主在插件写后又改过，宿主优先不盖回旧值。
+            BOOL memoryIsStale = baseline != nil;
+            if (!memoryIsStale &&
+                [recordedEntry isKindOfClass:[NSDictionary class]]) {
+                id previous = recordedEntry[@"previous"];
+                memoryIsStale = previous != nil &&
+                    ((previous == [NSNull null] && memoryValue == nil) ||
+                     LCNPAppInfoValuesEqual(memoryValue, previous));
+            }
             // 宿主刚改优先；否则外部（插件）改动以磁盘为准。
-            // 无基线时只认插件登记过的键，避免把宿主未保存的新值误判。
-            if (!hostChanged && (externalRecorded || diskChanged)) {
+            if (!hostChanged &&
+                (diskChanged || (externalRecorded && memoryIsStale))) {
                 if (diskValue == nil) {
                     [merged removeObjectForKey:key];
                 } else {
@@ -2425,7 +2665,9 @@ static id LCNPAppInfoInitSwizzled(id target, SEL selector, id bundlePath) {
             return NO;
         }
         SEL selector = NSSelectorFromString(@"launchToGuestAppWithClassicMode:");
-        return [cls respondsToSelector:selector];
+        // 与 returnToHostHome 同口径全签名校验，不只看 responds。
+        return [cls respondsToSelector:selector] &&
+            LCNPClassMethodSignatureMatches(cls, selector, "B@:Q|c@:Q");
     } @catch (NSException *exception) {
         return NO;
     }
@@ -2437,21 +2679,25 @@ static id LCNPAppInfoInitSwizzled(id target, SEL selector, id bundlePath) {
         if (LCNPAppInfoMergeInstalled) return;
         Class cls = NSClassFromString(@"LCAppInfo");
         if (cls == Nil) return;
-        Method save = class_getInstanceMethod(cls, @selector(save));
+        // 只钩 LCAppInfo 直接实现的方法：继承方法
+        // method_setImplementation 会改到超类，污染别类。
+        Method save = LCNPAppInfoDirectInstanceMethod(cls, @selector(save));
         if (save == NULL) return;
-        const char *encoding = method_getTypeEncoding(save);
-        // 只接 void save，签名对不上宁可不装也不乱换实现。
-        if (encoding == NULL || encoding[0] != 'v') return;
+        // 全签名校验：只接无参 void save，新版 LC 若改带参
+        // 宁可不装也不按无参调原 IMP。
+        if (!LCNPTypeEncodingMatches(method_getTypeEncoding(save),
+                                     "v@:")) {
+            return;
+        }
         LCNPAppInfoOrigSaveIMP =
             method_setImplementation(save, (IMP)LCNPAppInfoSaveSwizzled);
-        Method init = class_getInstanceMethod(
+        Method init = LCNPAppInfoDirectInstanceMethod(
             cls, NSSelectorFromString(@"initWithBundlePath:"));
-        if (init != NULL) {
-            const char *initEncoding = method_getTypeEncoding(init);
-            if (initEncoding != NULL && initEncoding[0] == '@') {
-                LCNPAppInfoOrigInitIMP = method_setImplementation(
-                    init, (IMP)LCNPAppInfoInitSwizzled);
-            }
+        if (init != NULL &&
+            LCNPTypeEncodingMatches(method_getTypeEncoding(init),
+                                    "@@:@")) {
+            LCNPAppInfoOrigInitIMP = method_setImplementation(
+                init, (IMP)LCNPAppInfoInitSwizzled);
         }
         LCNPAppInfoMergeInstalled = YES;
     } @catch (NSException *exception) {
@@ -2496,6 +2742,7 @@ static id LCNPAppInfoInitSwizzled(id target, SEL selector, id bundlePath) {
             }
             info = [NSMutableDictionary dictionary];
         }
+        id previousValue = info[key];
         if (value == nil) {
             [info removeObjectForKey:key];
         } else {
@@ -2517,7 +2764,8 @@ static id LCNPAppInfoInitSwizzled(id target, SEL selector, id bundlePath) {
         if (verified) {
             // 登记外部改动，宿主 save 合并时磁盘值优先，不被旧内存冲掉。
             [self installAppInfoSaveMergeProtection];
-            LCNPAppInfoRecordExternalWrite(path, key, value);
+            LCNPAppInfoRecordExternalWrite(path, key, value,
+                                           previousValue);
         }
         return verified;
     } @catch (NSException *exception) {
@@ -2632,18 +2880,7 @@ static id LCNPAppInfoInitSwizzled(id target, SEL selector, id bundlePath) {
     @try {
         // 优先应用组容器：宿主与经典客体（切换卡/竖列）看到同一份；
         // 取不到退回 Documents，与自定义背景同一口径。
-        NSString *groupID = LCNPStringFromObject(
-            LCNPCallObjectClassMethod(@"LCSharedUtils", @"appGroupID"));
-        NSURL *base = nil;
-        if (groupID.length > 0) {
-            base = [[NSFileManager defaultManager]
-                containerURLForSecurityApplicationGroupIdentifier:groupID];
-        }
-        if (base == nil) {
-            base = [[[NSFileManager defaultManager]
-                URLsForDirectory:NSDocumentDirectory
-                       inDomains:NSUserDomainMask] firstObject];
-        }
+        NSURL *base = LCNPAppGroupOrDocumentsBaseURL();
         if (base == nil) return nil;
         NSURL *directory = [[base URLByAppendingPathComponent:@"LC-iOSNative"
                                                    isDirectory:YES]
@@ -2667,16 +2904,9 @@ static id LCNPAppInfoInitSwizzled(id target, SEL selector, id bundlePath) {
     if (directory == nil) return nil;
     // 文件名用 folderName 的 SHA256：逐份拷贝各一份文件，
     // 文件夹名里的特殊字符/长度都不进路径。
-    NSData *nameData = [app.folderName dataUsingEncoding:NSUTF8StringEncoding];
-    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
-    CC_SHA256(nameData.bytes, (CC_LONG)nameData.length, digest);
-    NSMutableString *hex = [NSMutableString stringWithCapacity:
-        CC_SHA256_DIGEST_LENGTH * 2];
-    for (NSInteger i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) {
-        [hex appendFormat:@"%02x", digest[i]];
-    }
     return [directory URLByAppendingPathComponent:
-        [hex stringByAppendingPathExtension:@"png"]];
+        [LCNPSHA256HexString(app.folderName)
+            stringByAppendingPathExtension:@"png"]];
 }
 
 + (void)applyAppCustomizationsToApps:(NSArray<LCNPAppModel *> *)apps {
@@ -2691,8 +2921,13 @@ static id LCNPAppInfoInitSwizzled(id target, SEL selector, id bundlePath) {
             NSDictionary *entry = map[app.folderName];
             if (![entry isKindOfClass:[NSDictionary class]]) {
                 // 存档已无此应用（恢复默认/删记录）：清掉旧扫描
-                // 模型上残留的自定义名，不让它落地后复活。
+                // 模型上残留的自定义名与图标四字段，不让它落地
+                // 后复活（扫描中途恢复默认也以最新存档为准）。
                 app.customDisplayName = nil;
+                app.customIconPath = nil;
+                app.hasUserCustomIcon = NO;
+                app.customIconVersion = 0;
+                app.customIconImage = nil;
                 continue;
             }
             NSString *name = [LCNPStringFromObject(entry[@"name"])
@@ -2703,6 +2938,7 @@ static id LCNPAppInfoInitSwizzled(id target, SEL selector, id bundlePath) {
             app.customDisplayName =
                 (name.length > 0 &&
                  ![name isEqualToString:app.displayName]) ? name : nil;
+            BOOL iconApplied = NO;
             if ([entry[@"icon"] boolValue]) {
                 if (!directoryResolved) {
                     directoryResolved = YES;
@@ -2725,7 +2961,16 @@ static id LCNPAppInfoInitSwizzled(id target, SEL selector, id bundlePath) {
                             timeIntervalSince1970];
                     }
                     app.customIconVersion = version;
+                    iconApplied = YES;
                 }
+            }
+            if (!iconApplied) {
+                // 无 icon 标记/文件没了/文件坏：旧模型图标四
+                // 字段无条件清掉，恢复默认后不复活。
+                app.customIconPath = nil;
+                app.hasUserCustomIcon = NO;
+                app.customIconVersion = 0;
+                app.customIconImage = nil;
             }
         }
     } @catch (NSException *exception) {
@@ -2779,20 +3024,22 @@ static id LCNPAppInfoInitSwizzled(id target, SEL selector, id bundlePath) {
             map[app.folderName] = entry;
         }
         if (image == nil) {
-            // 恢复默认：删文件与存档标记，模型当场清掉，
-            // 桌面重建时回原图标（缓存有就直接上，没有分片加载）。
+            // 恢复默认：先存档成功再删文件。存档失败时文件与
+            // 标记都还在，状态一致可重试，不留「标着有图标、
+            // 文件已没」的半成品。模型当场清掉，桌面重建时回
+            // 原图标（缓存有就直接上，没有分片加载）。
             NSURL *fileURL = [self customIconFileURLForApp:app
                                                   creating:NO];
-            if (fileURL != nil) {
-                [[NSFileManager defaultManager] removeItemAtURL:fileURL
-                                                          error:NULL];
-            }
             [entry removeObjectForKey:@"icon"];
             [entry removeObjectForKey:@"iconVersion"];
             if (entry.count == 0) {
                 [map removeObjectForKey:app.folderName];
             }
             if (![self saveAppCustomizationsMap:map]) return NO;
+            if (fileURL != nil) {
+                [[NSFileManager defaultManager] removeItemAtURL:fileURL
+                                                          error:NULL];
+            }
             app.customIconImage = nil;
             app.customIconPath = nil;
             app.hasUserCustomIcon = NO;
@@ -2801,14 +3048,23 @@ static id LCNPAppInfoInitSwizzled(id target, SEL selector, id bundlePath) {
         }
         NSData *data = UIImagePNGRepresentation(image);
         NSURL *fileURL = [self customIconFileURLForApp:app creating:YES];
-        if (data.length == 0 || fileURL == nil ||
-            ![data writeToURL:fileURL atomically:YES]) {
-            return NO;
-        }
+        if (data.length == 0 || fileURL == nil) return NO;
+        // 先备份旧文件再覆盖：存档失败时回滚旧图/删新图，
+        // 不留「新图配旧 iconVersion、缓存键不失效」。
+        NSData *previousData = [NSData dataWithContentsOfURL:fileURL];
+        if (![data writeToURL:fileURL atomically:YES]) return NO;
         NSTimeInterval version = [[NSDate date] timeIntervalSince1970];
         entry[@"icon"] = @YES;
         entry[@"iconVersion"] = @(version);
-        if (![self saveAppCustomizationsMap:map]) return NO;
+        if (![self saveAppCustomizationsMap:map]) {
+            if (previousData.length > 0) {
+                [previousData writeToURL:fileURL atomically:YES];
+            } else {
+                [[NSFileManager defaultManager] removeItemAtURL:fileURL
+                                                          error:NULL];
+            }
+            return NO;
+        }
         app.customIconImage = image;
         app.customIconPath = fileURL.path;
         app.hasUserCustomIcon = YES;
@@ -2898,12 +3154,13 @@ static id LCNPAppInfoInitSwizzled(id target, SEL selector, id bundlePath) {
 }
 
 + (void)ensureMultitaskLaunchDefaultsWithVirtualWindow:(BOOL)virtualWindow {
-    // 每进程只写一次：以前每次点图标都遍历多域+逐域 synchronize
-    // 同步刷盘，挡在启动动画前。宿主入口(NO)与桌面启动(YES)各一次。
+    // 桌面启动(YES)每次廉价复查四键：进程存活期间原生设置
+    // 改了多任务键，下次启动也要写回；只有真变了才 synchronize，
+    // 没变只读不刷盘，不挡启动动画。宿主入口(NO)每进程成功
+    // 一次即可，失败不置位、下次重试。静态标志全程加锁。
     static BOOL ensuredPlain = NO;
-    static BOOL ensuredVirtual = NO;
-    if (virtualWindow ? ensuredVirtual : ensuredPlain) return;
-    if (virtualWindow) ensuredVirtual = YES; else ensuredPlain = YES;
+    @synchronized ([LCNPEnv class]) {
+    if (!virtualWindow && ensuredPlain) return;
     @try {
         NSMutableArray<NSUserDefaults *> *domains = [NSMutableArray array];
         void (^addDomain)(id) = ^(id candidate) {
@@ -2928,6 +3185,7 @@ static id LCNPAppInfoInitSwizzled(id target, SEL selector, id bundlePath) {
         if (groupId.length > 0) {
             addDomain([[NSUserDefaults alloc] initWithSuiteName:groupId]);
         }
+        BOOL anyDomainHandled = NO;
         for (NSUserDefaults *defaults in domains) {
             @try {
                 BOOL changed = NO;
@@ -2953,10 +3211,13 @@ static id LCNPAppInfoInitSwizzled(id target, SEL selector, id bundlePath) {
                     changed = YES;
                 }
                 if (changed) [defaults synchronize];
+                anyDomainHandled = YES;
             } @catch (NSException *exception) {
             }
         }
+        if (!virtualWindow && anyDomainHandled) ensuredPlain = YES;
     } @catch (NSException *exception) {
+    }
     }
 }
 
@@ -2983,22 +3244,18 @@ static id LCNPAppInfoInitSwizzled(id target, SEL selector, id bundlePath) {
 
 + (BOOL)returnToHostHome {
     @try {
+        // 签名校验前置：验不过绝不先写 defaults 改宿主状态。
         if (![self canReturnToHostHome]) {
             return NO;
         }
+        Class cls = NSClassFromString(@"LCSharedUtils");
+        SEL selector = NSSelectorFromString(@"launchToGuestAppWithClassicMode:");
         NSUserDefaults *defaults = [self hostGroupDefaults];
         [defaults setObject:@"ui" forKey:@"selected"];
         [defaults removeObjectForKey:@"selectedContainer"];
         [defaults removeObjectForKey:@"launchAppUrlScheme"];
         [defaults synchronize];
 
-        Class cls = NSClassFromString(@"LCSharedUtils");
-        SEL selector = NSSelectorFromString(@"launchToGuestAppWithClassicMode:");
-        if (cls == Nil || ![cls respondsToSelector:selector] ||
-            !LCNPClassMethodEncodingMatches(cls, selector,
-                                            "B@:Q|c@:Q")) {
-            return NO;
-        }
         BOOL (*function)(id, SEL, NSUInteger) =
             (BOOL (*)(id, SEL, NSUInteger))objc_msgSend;
         return function((id)cls, selector, (NSUInteger)0);

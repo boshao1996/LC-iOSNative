@@ -13,8 +13,8 @@ NS_ASSUME_NONNULL_BEGIN
 
 + (instancetype)sharedManager;
 
-/// 宿主进程：同步客体可见性并刷新悬浮球（桌面与应用内都显示）。
-- (void)syncHostGuestVisible:(BOOL)guestVisible;
+/// 宿主进程：刷新悬浮球显隐（桌面与应用内都显示）。
+- (void)refreshFloatingBallVisibility;
 /// 经典客体进程：安装悬浮球（场景未就绪时等回前台重试）。
 - (void)installClassicFloatingBall;
 /// 多任务客体（LiveProcess）进程：不建界面，只旁听触摸开始并跨进程
