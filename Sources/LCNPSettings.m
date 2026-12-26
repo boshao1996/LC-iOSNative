@@ -1678,11 +1678,9 @@ didCompleteWithError:(NSError *)error {
 @end
 
 /// 外观设置子页：只剩主题与深浅（日夜间模式、动态颜色、
-/// 卡片智能取色）。壁纸与背景、桌面排布已移到设置主页
-/// 外观区独立行；桌面排布页复用本类 desktopLayoutOnly
-/// 模式，只显示桌面布局/布局密度两行。
+/// 卡片智能取色）。壁纸与背景、桌面布局、布局密度已移到
+/// 设置主页外观区独立行，不再进子页。
 @interface LCNPAppearanceSettingsViewController : UITableViewController
-@property (nonatomic, assign) BOOL desktopLayoutOnly;
 @end
 
 /// 原生设置子页：宿主原生项（多任务/杂项/证书/JIT/存储）
@@ -1946,7 +1944,7 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
 @end
 
 
-#pragma mark - 外观设置（主题与深浅）/ 桌面排布
+#pragma mark - 外观设置（主题与深浅）
 
 
 @implementation LCNPAppearanceSettingsViewController
@@ -1957,8 +1955,7 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    LCNPApplyNativeTableStyle(self,
-        self.desktopLayoutOnly ? @"桌面排布" : @"外观设置");
+    LCNPApplyNativeTableStyle(self, @"外观设置");
 }
 
 - (void)viewWillAppear:(BOOL)animated {
@@ -2000,19 +1997,18 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
 
 - (NSString *)tableView:(UITableView *)tableView
 titleForHeaderInSection:(NSInteger)section {
-    return self.desktopLayoutOnly ? @"桌面排布" : @"主题与深浅";
+    return @"主题与深浅";
 }
 
 - (NSString *)tableView:(UITableView *)tableView
 titleForFooterInSection:(NSInteger)section {
-    if (self.desktopLayoutOnly) return nil;
     return @"主题色由动态颜色与卡片智能取色统一管理，"
            @"App 横幅的颜色随图标动态变化。";
 }
 
 - (NSInteger)tableView:(UITableView *)tableView
  numberOfRowsInSection:(NSInteger)section {
-    return self.desktopLayoutOnly ? 2 : 3;
+    return 3;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView
@@ -2024,14 +2020,14 @@ titleForFooterInSection:(NSInteger)section {
     cell.selectionStyle = UITableViewCellSelectionStyleDefault;
     NSInteger section = indexPath.section;
     NSInteger row = indexPath.row;
-    if (!self.desktopLayoutOnly && section == 0 && row == 0) {
+    if (section == 0 && row == 0) {
         LCNPConfigureNativeCell(cell,
             LCNPSymbolSquareImage(@"moon.stars.fill",
                 [UIColor systemIndigoColor]),
             @"日夜间模式",
             LCNPAppearanceModeName(LCNPAppearanceModeCurrent()));
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-    } else if (!self.desktopLayoutOnly && section == 0 && row == 1) {
+    } else if (section == 0 && row == 1) {
         LCNPConfigureNativeCell(cell,
             LCNPSymbolSquareImage(@"paintpalette.fill",
                 [UIColor systemPinkColor]),
@@ -2044,7 +2040,7 @@ titleForFooterInSection:(NSInteger)section {
             forControlEvents:UIControlEventValueChanged];
         cell.accessoryView = toggle;
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
-    } else if (!self.desktopLayoutOnly && section == 0 && row == 2) {
+    } else if (section == 0 && row == 2) {
         LCNPConfigureNativeCell(cell,
             LCNPSymbolSquareImage(@"paintpalette.fill",
                 [UIColor systemPurpleColor]),
@@ -2057,22 +2053,6 @@ titleForFooterInSection:(NSInteger)section {
             forControlEvents:UIControlEventValueChanged];
         cell.accessoryView = toggle;
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
-    } else if (self.desktopLayoutOnly && section == 0 && row == 0) {
-        LCNPConfigureNativeCell(cell,
-            LCNPSymbolSquareImage(@"square.grid.2x2.fill",
-                [UIColor systemBlueColor]),
-            @"桌面布局",
-            [LCNPSettings nameForDesktopLayoutMode:
-                [LCNPSettings desktopLayoutMode]]);
-        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-    } else if (self.desktopLayoutOnly && section == 0 && row == 1) {
-        LCNPConfigureNativeCell(cell,
-            LCNPSymbolSquareImage(@"rectangle.grid.1x2.fill",
-                [UIColor systemIndigoColor]),
-            @"布局密度",
-            [LCNPSettings nameForDesktopLayoutDensity:
-                [LCNPSettings desktopLayoutDensity]]);
-        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
     }
     return cell;
 }
@@ -2108,7 +2088,7 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
         NSInteger section = indexPath.section;
         NSInteger row = indexPath.row;
         __weak typeof(self) weakSelf = self;
-        if (!self.desktopLayoutOnly && section == 0 && row == 0) {
+        if (section == 0 && row == 0) {
             NSMutableArray<NSString *> *names = [NSMutableArray array];
             NSArray<NSNumber *> *modes = @[@(LCNPAppearanceModeSystem),
                                            @(LCNPAppearanceModeLight),
@@ -2126,56 +2106,6 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
                 handler:^(NSInteger i) {
                     LCNPSetAppearanceMode(
                         (LCNPAppearanceMode)modes[i].integerValue);
-                    [[LCNPDesktopManager sharedManager]
-                        applyModuleSettings];
-                    [weakSelf.tableView reloadData];
-                }];
-            return;
-        }
-        if (self.desktopLayoutOnly && section == 0 && row == 0) {
-            NSArray<NSNumber *> *modes =
-                @[@(LCNPDesktopLayoutModeSanHeYiGrid),
-                  @(LCNPDesktopLayoutModeNative)];
-            NSMutableArray<NSString *> *names = [NSMutableArray array];
-            NSInteger current = 0;
-            for (NSInteger i = 0; i < (NSInteger)modes.count; i++) {
-                LCNPDesktopLayoutMode mode =
-                    (LCNPDesktopLayoutMode)modes[i].integerValue;
-                [names addObject:
-                    [LCNPSettings nameForDesktopLayoutMode:mode]];
-                if ([LCNPSettings desktopLayoutMode] == mode) {
-                    current = i;
-                }
-            }
-            [self presentChoiceSheetTitle:@"桌面布局" message:nil
-                names:names current:current indexPath:indexPath
-                handler:^(NSInteger i) {
-                    [LCNPSettings setDesktopLayoutMode:
-                        (LCNPDesktopLayoutMode)modes[i].integerValue];
-                    [[LCNPDesktopManager sharedManager]
-                        applyModuleSettings];
-                    [weakSelf.tableView reloadData];
-                }];
-            return;
-        }
-        if (self.desktopLayoutOnly && section == 0 && row == 1) {
-            NSArray<NSNumber *> *values = @[@1, @0, @2];
-            NSMutableArray<NSString *> *names = [NSMutableArray array];
-            NSInteger current = 0;
-            for (NSInteger i = 0; i < (NSInteger)values.count; i++) {
-                [names addObject:[LCNPSettings
-                    nameForDesktopLayoutDensity:values[i].integerValue]];
-                if ([LCNPSettings desktopLayoutDensity] ==
-                    values[i].integerValue) {
-                    current = i;
-                }
-            }
-            [self presentChoiceSheetTitle:@"布局密度"
-                message:@"紧凑档一屏放更多，桌面下方空位会被利用起来"
-                  names:names current:current indexPath:indexPath
-                handler:^(NSInteger i) {
-                    [LCNPSettings setDesktopLayoutDensity:
-                        values[i].integerValue];
                     [[LCNPDesktopManager sharedManager]
                         applyModuleSettings];
                     [weakSelf.tableView reloadData];
@@ -2479,7 +2409,7 @@ static NSDate *LCNPParseCertificateExpiry(SecCertificateRef cert) {
 
 // 设置主页只放插件自己的：功能开关（含多任务管理、
 // 高级设置入口）/ 外观区（外观设置、壁纸与背景、
-// 桌面排布三行）/ 更新 / 关于。
+// 桌面布局/布局密度）/ 关于更新（更新与关于合并一区）。
 // 多任务管理、高级设置不单独分区，都在功能开关区内。
 // 原生项（宿主多任务/杂项/免 JIT 模式/JIT/存储）集中在
 // 「原生设置」子页，不直接平铺在主页。
@@ -2500,8 +2430,9 @@ static NSDate *LCNPParseCertificateExpiry(SecCertificateRef cert) {
     }
     // 主页 0 功能开关（悬浮球/进应用动画/多任务管理/
     // 高级设置/后台保活/Dock/搜索/隐藏应用）/ 1 外观
-    // （外观设置/壁纸与背景/桌面排布）/ 2 更新 / 3 关于。
-    // 主页不再单独高级设置分区。
+    // （外观设置/壁纸与背景/桌面布局/布局密度）/ 2 关于更新
+    // （更新行在前、关于三行在后）。主页不再单独
+    // 高级设置/关于分区。
     if (indexPath.section == 0) {
         if (indexPath.row == 2) {
             return [NSIndexPath indexPathForRow:0 inSection:2];
@@ -2514,15 +2445,24 @@ static NSDate *LCNPParseCertificateExpiry(SecCertificateRef cert) {
             ? indexPath.row - 1 : indexPath.row;
         return [NSIndexPath indexPathForRow:row inSection:0];
     }
-    static const NSInteger map[] = {0, 1, 7, 8};
+    if (indexPath.section == 2) {
+        NSInteger updateCount = (NSInteger)[self updateRows].count;
+        if (indexPath.row < updateCount) {
+            return [NSIndexPath indexPathForRow:indexPath.row
+                                      inSection:7];
+        }
+        return [NSIndexPath indexPathForRow:indexPath.row - updateCount
+                                  inSection:8];
+    }
+    static const NSInteger map[] = {0, 1};
     NSInteger section = indexPath.section;
-    if (section < 0 || section > 3) return indexPath;
+    if (section < 0 || section > 1) return indexPath;
     return [NSIndexPath indexPathForRow:indexPath.row
                               inSection:map[section]];
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
-    return self.lcnp_nativeSubpage ? 5 : 4;
+    return self.lcnp_nativeSubpage ? 5 : 3;
 }
 
 - (NSString *)tableView:(UITableView *)tableView
@@ -2535,9 +2475,8 @@ titleForHeaderInSection:(NSInteger)section {
         return @"存储";
     }
     if (section == 0) return @"功能开关";
-    if (section == 1) return @"外观";
-    if (section == 2) return @"更新";
-    if (section == 3) return @"关于";
+    if (section == 1) return @"外观布局";
+    if (section == 2) return @"关于更新";
     return nil;
 }
 
@@ -2562,7 +2501,7 @@ titleForFooterInSection:(NSInteger)section {
         return @"开关即时生效。长按后台保活设置时长与省电保护。";
     }
     if (section == 1) {
-        return @"外观设置只管主题与深浅，壁纸与桌面排布在主页直接进。";
+        return @"外观设置只管主题与深浅，壁纸与桌面布局/密度在主页直接选。";
     }
     return nil;
 }
@@ -2587,9 +2526,9 @@ titleForFooterInSection:(NSInteger)section {
         // + 隐藏应用说明（最下）。
         return 8;
     }
-    if (section == 1) return 3;
-    if (section == 2) return (NSInteger)[self updateRows].count;
-    return 3;
+    if (section == 1) return 4;
+    // 关于更新：更新行 + 关于三行（LC 原生界面/插件介绍/反馈）。
+    return (NSInteger)[self updateRows].count + 3;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView
@@ -2660,16 +2599,20 @@ titleForFooterInSection:(NSInteger)section {
                         ? [NSString stringWithFormat:
                             @"内置壁纸 · %@", themeName]
                         : @"内置壁纸、自定义图片与恢复默认"));
-        } else {
+        } else if (indexPath.row == 2) {
             LCNPConfigureNativeCell(cell,
                 LCNPSymbolSquareImage(@"square.grid.2x2.fill",
                     [UIColor systemBlueColor]),
-                @"桌面排布",
-                [NSString stringWithFormat:@"%@ · %@",
-                    [LCNPSettings nameForDesktopLayoutMode:
-                        [LCNPSettings desktopLayoutMode]],
-                    [LCNPSettings nameForDesktopLayoutDensity:
-                        [LCNPSettings desktopLayoutDensity]]]);
+                @"桌面布局",
+                [LCNPSettings nameForDesktopLayoutMode:
+                    [LCNPSettings desktopLayoutMode]]);
+        } else {
+            LCNPConfigureNativeCell(cell,
+                LCNPSymbolSquareImage(@"rectangle.grid.1x2.fill",
+                    [UIColor systemIndigoColor]),
+                @"布局密度",
+                [LCNPSettings nameForDesktopLayoutDensity:
+                    [LCNPSettings desktopLayoutDensity]]);
         }
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         return cell;
@@ -2961,9 +2904,69 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
                                                      animated:YES];
                 return;
             }
+            if (indexPath.row == 2 || indexPath.row == 3) {
+                // 桌面布局/布局密度主页直接选，不进子页。
+                BOOL isLayout = indexPath.row == 2;
+                NSArray<NSNumber *> *values = isLayout
+                    ? @[@(LCNPDesktopLayoutModeSanHeYiGrid),
+                        @(LCNPDesktopLayoutModeNative)]
+                    : @[@1, @0, @2];
+                NSMutableArray<NSString *> *names = [NSMutableArray array];
+                NSInteger current = 0;
+                for (NSInteger i = 0; i < (NSInteger)values.count; i++) {
+                    NSInteger value = values[i].integerValue;
+                    [names addObject:isLayout
+                        ? [LCNPSettings nameForDesktopLayoutMode:
+                            (LCNPDesktopLayoutMode)value]
+                        : [LCNPSettings
+                            nameForDesktopLayoutDensity:value]];
+                    NSInteger selected = isLayout
+                        ? (NSInteger)[LCNPSettings desktopLayoutMode]
+                        : [LCNPSettings desktopLayoutDensity];
+                    if (selected == value) current = i;
+                }
+                UIAlertController *sheet = [UIAlertController
+                    alertControllerWithTitle:isLayout ? @"桌面布局"
+                                                      : @"布局密度"
+                    message:isLayout ? nil
+                        : @"紧凑档一屏放更多，桌面下方空位会被利用起来"
+                    preferredStyle:UIAlertControllerStyleActionSheet];
+                __weak typeof(self) weakSelf = self;
+                for (NSInteger i = 0; i < (NSInteger)names.count; i++) {
+                    NSString *name = names[i];
+                    if (current == i) {
+                        name = [@"✓ " stringByAppendingString:name];
+                    }
+                    NSInteger value = values[i].integerValue;
+                    [sheet addAction:[UIAlertAction
+                        actionWithTitle:name
+                        style:UIAlertActionStyleDefault
+                        handler:^(UIAlertAction *action) {
+                            if (isLayout) {
+                                [LCNPSettings setDesktopLayoutMode:
+                                    (LCNPDesktopLayoutMode)value];
+                            } else {
+                                [LCNPSettings
+                                    setDesktopLayoutDensity:value];
+                            }
+                            [[LCNPDesktopManager sharedManager]
+                                applyModuleSettings];
+                            [weakSelf.tableView reloadData];
+                        }]];
+                }
+                [sheet addAction:[UIAlertAction
+                    actionWithTitle:@"取消"
+                    style:UIAlertActionStyleCancel handler:nil]];
+                sheet.popoverPresentationController.sourceView =
+                    tableView;
+                sheet.popoverPresentationController.sourceRect =
+                    [tableView rectForRowAtIndexPath:indexPath];
+                [self presentViewController:sheet animated:YES
+                                 completion:nil];
+                return;
+            }
             LCNPAppearanceSettingsViewController *appearance =
                 [[LCNPAppearanceSettingsViewController alloc] init];
-            appearance.desktopLayoutOnly = indexPath.row == 2;
             [self.navigationController pushViewController:appearance
                                                  animated:YES];
             return;

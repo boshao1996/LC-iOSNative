@@ -22,6 +22,8 @@ NS_ASSUME_NONNULL_BEGIN
 + (void)installLiveProcessTouchListener;
 /// 设置开关变化后即时生效（宿主侧马上显隐；经典客体下次进应用生效）。
 - (void)applyEnabledSetting;
+/// 收起悬浮竖列（桌面点空白处调用；未展开时无动作）。
+- (void)collapseVerticalListAnimated:(BOOL)animated;
 
 @end
 

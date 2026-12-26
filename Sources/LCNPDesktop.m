@@ -2120,7 +2120,8 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
     scrollBlankLongPress.delegate = self;
     [self.scrollView addGestureRecognizer:scrollBlankLongPress];
 
-    // 编辑模式点空白退出（delegate 只在编辑中且点到空白时才接收）。
+    // 点桌面空白：收悬浮竖列；编辑中同时退出编辑
+    // （delegate 只在点到空白时才接收，不抢图标/控件/翻页）。
     UITapGestureRecognizer *editBlankTap =
         [[UITapGestureRecognizer alloc] initWithTarget:self
                                                 action:@selector(handleEditBlankTap)];
@@ -2296,6 +2297,8 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
 }
 
 - (void)handleEditBlankTap {
+    [[LCNPFloatingBallManager sharedManager]
+        collapseVerticalListAnimated:YES];
     if (self.editingDesktop) {
         [self exitEditMode];
     }
@@ -6245,8 +6248,8 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
         return NO;
     }
     if (gestureRecognizer == self.editBlankTapGesture) {
-        // 点空白退出编辑：只在编辑中、且没在拖动时接收。
-        if (!self.editingDesktop || self.dragCloneView != nil) {
+        // 点空白收竖列/退出编辑：拖动中不接收，其余空白都接收。
+        if (self.dragCloneView != nil) {
             return NO;
         }
     }

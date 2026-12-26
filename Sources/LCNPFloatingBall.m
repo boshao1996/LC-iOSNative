@@ -1372,6 +1372,10 @@ static const CGFloat LCNPdockItemSpacing = 10.0;
     }
 }
 
+- (void)collapseVerticalListAnimated:(BOOL)animated {
+    [self collapseDockAnimated:animated];
+}
+
 - (void)collapseDockAnimated:(BOOL)animated {
     if (!self.dockExpanded && self.dockView == nil) return;
     self.dockExpanded = NO;

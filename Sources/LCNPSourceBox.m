@@ -19,6 +19,7 @@
 #import <objc/runtime.h>
 #import <string.h>
 #import <limits.h>
+#import <sys/stat.h>
 
 extern UIVisualEffectView *LCNPCreateLiquidGlassViewOuterBorderOnly(CGFloat cornerRadius);
 extern UIVisualEffectView *LCNPStyleGlass(UIVisualEffectView *view);
@@ -539,6 +540,204 @@ static NSString *LCNPSBHashID(NSString *prefix, NSString *seed) {
     return [NSString stringWithFormat:@"%@%llx", prefix, (unsigned long long)hash];
 }
 
+
+// Downloads 归置：只认 <根>/LC-iOSNative/SourceBox/Downloads。
+// 历史/外部写入可能在根目录留 Downloads（应用组根、Documents 根、
+// LiveContainer/Tweaks 子根），首次取基目录时迁移合并进来：
+// 同名同内容去重，同名不同内容改名保留，jobs.json 按 id 合并
+// 且旧表另存冲突备份，符号链接不碰，迁空的旧目录删除。
+static BOOL LCNPSBPathIsSymlink(NSURL *url) {
+    struct stat info;
+    return url != nil &&
+        lstat(url.path.fileSystemRepresentation, &info) == 0 &&
+        S_ISLNK(info.st_mode);
+}
+
+static NSURL *LCNPSBConflictURL(NSURL *directory, NSString *name) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *extension = name.pathExtension;
+    NSString *stem = extension.length > 0
+        ? [name stringByDeletingPathExtension] : name;
+    for (NSInteger i = 1; i < 1000; i++) {
+        NSString *candidate = i == 1
+            ? [stem stringByAppendingString:@"-迁移冲突"]
+            : [NSString stringWithFormat:@"%@-迁移冲突%ld", stem, (long)i];
+        if (extension.length > 0) {
+            candidate = [candidate stringByAppendingPathExtension:extension];
+        }
+        NSURL *url = [directory URLByAppendingPathComponent:candidate];
+        if (![fm fileExistsAtPath:url.path]) return url;
+    }
+    return [directory URLByAppendingPathComponent:
+        [name stringByAppendingFormat:@"-%@", NSUUID.UUID.UUIDString]];
+}
+
+static BOOL LCNPSBMergeJobsFile(NSURL *source, NSURL *destination,
+                                NSURL *sourceRoot, NSURL *destinationRoot) {
+    @try {
+        NSData *sourceData = [NSData dataWithContentsOfURL:source];
+        NSData *destinationData = [NSData dataWithContentsOfURL:destination];
+        id sourceJobs = sourceData.length > 0
+            ? [NSJSONSerialization JSONObjectWithData:sourceData
+                                              options:0 error:NULL] : nil;
+        id destinationJobs = destinationData.length > 0
+            ? [NSJSONSerialization JSONObjectWithData:destinationData
+                                              options:0 error:NULL] : nil;
+        if (![sourceJobs isKindOfClass:[NSArray class]] ||
+            ![destinationJobs isKindOfClass:[NSArray class]]) {
+            return NO;
+        }
+        NSMutableArray *merged = [NSMutableArray array];
+        NSMutableDictionary<NSString *, NSNumber *> *indexByID =
+            [NSMutableDictionary dictionary];
+        void (^addJobs)(NSArray *) = ^(NSArray *jobs) {
+            for (id item in jobs) {
+                if (![item isKindOfClass:[NSDictionary class]]) continue;
+                NSMutableDictionary *job = [item mutableCopy];
+                NSString *iconPath = job[@"localIconPath"];
+                if ([iconPath isKindOfClass:[NSString class]] &&
+                    [iconPath hasPrefix:sourceRoot.path]) {
+                    job[@"localIconPath"] = [destinationRoot.path
+                        stringByAppendingString:
+                            [iconPath substringFromIndex:sourceRoot.path.length]];
+                }
+                NSString *jobID = job[@"id"];
+                NSNumber *existing = [jobID isKindOfClass:[NSString class]]
+                    ? indexByID[jobID] : nil;
+                if (existing == nil) {
+                    if ([jobID isKindOfClass:[NSString class]]) {
+                        indexByID[jobID] = @(merged.count);
+                    }
+                    [merged addObject:job];
+                } else {
+                    NSDictionary *old = merged[existing.unsignedIntegerValue];
+                    double oldTime = MAX([old[@"finishedAt"] doubleValue],
+                                         [old[@"createdAt"] doubleValue]);
+                    double newTime = MAX([job[@"finishedAt"] doubleValue],
+                                         [job[@"createdAt"] doubleValue]);
+                    if (newTime >= oldTime) {
+                        merged[existing.unsignedIntegerValue] = job;
+                    }
+                }
+            }
+        };
+        addJobs(destinationJobs);
+        addJobs(sourceJobs);
+        NSData *mergedData = [NSJSONSerialization
+            dataWithJSONObject:merged options:0 error:NULL];
+        if (mergedData.length == 0 ||
+            ![mergedData writeToURL:destination atomically:YES]) {
+            return NO;
+        }
+        // 旧表另存冲突备份，用户数据不丢；备份失败则保留源文件待下次。
+        NSURL *backup = LCNPSBConflictURL(destinationRoot, @"jobs.json");
+        return [[NSFileManager defaultManager] moveItemAtURL:source
+                                                       toURL:backup
+                                                       error:NULL];
+    } @catch (NSException *exception) {
+        return NO;
+    }
+}
+
+static void LCNPSBMergeDownloadsTree(NSURL *source, NSURL *destination,
+                                     NSURL *sourceRoot,
+                                     NSURL *destinationRoot) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    if (source == nil || destination == nil ||
+        LCNPSBPathIsSymlink(source)) {
+        return;
+    }
+    [fm createDirectoryAtURL:destination
+        withIntermediateDirectories:YES attributes:nil error:NULL];
+    NSArray<NSURL *> *children = [fm contentsOfDirectoryAtURL:source
+        includingPropertiesForKeys:@[NSURLIsDirectoryKey]
+                           options:0 error:NULL];
+    for (NSURL *child in children) {
+        if (LCNPSBPathIsSymlink(child)) continue;
+        NSNumber *isDirectory = nil;
+        [child getResourceValue:&isDirectory
+                         forKey:NSURLIsDirectoryKey error:NULL];
+        NSURL *target = [destination URLByAppendingPathComponent:
+            child.lastPathComponent];
+        if (isDirectory.boolValue) {
+            BOOL targetIsDirectory = NO;
+            BOOL targetExists = [fm fileExistsAtPath:target.path
+                                         isDirectory:&targetIsDirectory];
+            if (targetExists && !targetIsDirectory) {
+                target = LCNPSBConflictURL(destination,
+                                           child.lastPathComponent);
+            }
+            LCNPSBMergeDownloadsTree(child, target, sourceRoot,
+                                     destinationRoot);
+            // 子目录迁空才删，残留（链接/失败项）保留不误删。
+            if ([fm contentsOfDirectoryAtPath:child.path error:NULL].count == 0) {
+                [fm removeItemAtURL:child error:NULL];
+            }
+            continue;
+        }
+        if (![fm fileExistsAtPath:target.path]) {
+            [fm moveItemAtURL:child toURL:target error:NULL];
+            continue;
+        }
+        if ([child.lastPathComponent isEqualToString:@"jobs.json"] &&
+            [source.path isEqualToString:sourceRoot.path] &&
+            LCNPSBMergeJobsFile(child, target, sourceRoot, destinationRoot)) {
+            continue;
+        }
+        // 同名同内容是重复份，清源；不同内容改名保留两份。
+        if ([fm contentsEqualAtPath:child.path andPath:target.path]) {
+            [fm removeItemAtURL:child error:NULL];
+        } else {
+            [fm moveItemAtURL:child
+                        toURL:LCNPSBConflictURL(destination,
+                                               child.lastPathComponent)
+                        error:NULL];
+        }
+    }
+}
+
+static void LCNPSBMigrateLegacyRootDownloads(NSURL *base,
+                                             NSURL *groupRoot,
+                                             NSURL *documentsRoot) {
+    @try {
+        NSFileManager *fm = [NSFileManager defaultManager];
+        NSURL *destination = [base URLByAppendingPathComponent:@"Downloads"
+                                                   isDirectory:YES];
+        [fm createDirectoryAtURL:destination
+            withIntermediateDirectories:YES attributes:nil error:NULL];
+        NSMutableArray<NSURL *> *candidates = [NSMutableArray array];
+        for (NSURL *root in @[groupRoot ?: (NSURL *)NSNull.null,
+                              documentsRoot ?: (NSURL *)NSNull.null]) {
+            if (![root isKindOfClass:[NSURL class]]) continue;
+            for (NSString *relative in @[@"Downloads",
+                                         @"LiveContainer/Downloads",
+                                         @"Tweaks/Downloads"]) {
+                NSURL *candidate = [root URLByAppendingPathComponent:relative
+                                                         isDirectory:YES];
+                if (![candidates containsObject:candidate] &&
+                    ![candidate.path isEqualToString:destination.path]) {
+                    [candidates addObject:candidate];
+                }
+            }
+        }
+        for (NSURL *candidate in candidates) {
+            BOOL isDirectory = NO;
+            if (LCNPSBPathIsSymlink(candidate) ||
+                ![fm fileExistsAtPath:candidate.path
+                          isDirectory:&isDirectory] || !isDirectory) {
+                continue;
+            }
+            LCNPSBMergeDownloadsTree(candidate, destination,
+                                     candidate, destination);
+            if ([fm contentsOfDirectoryAtPath:candidate.path
+                                        error:NULL].count == 0) {
+                [fm removeItemAtURL:candidate error:NULL];
+            }
+        }
+    } @catch (NSException *exception) {
+    }
+}
+
 static NSURL *LCNPSBBaseDirectory(void) {
     static NSURL *base = nil;
     static dispatch_once_t onceToken;
@@ -556,12 +755,31 @@ static NSURL *LCNPSBBaseDirectory(void) {
                     URLsForDirectory:NSDocumentDirectory
                            inDomains:NSUserDomainMask] firstObject];
             }
-            if (root != nil) {
-                base = [[root URLByAppendingPathComponent:@"LC-iOSNative" isDirectory:YES]
+            NSURL *documentsRoot = [[[NSFileManager defaultManager]
+                URLsForDirectory:NSDocumentDirectory
+                       inDomains:NSUserDomainMask] firstObject];
+            // 强制归置：基目录只许 <根>/LC-iOSNative/SourceBox，
+            // 建不出来就换 Documents 兜底，绝不退回根目录写 Downloads。
+            for (NSURL *candidateRoot in @[root ?: (NSURL *)NSNull.null,
+                                           documentsRoot ?: (NSURL *)NSNull.null]) {
+                if (![candidateRoot isKindOfClass:[NSURL class]]) continue;
+                NSURL *candidate = [[candidateRoot
+                    URLByAppendingPathComponent:@"LC-iOSNative" isDirectory:YES]
                     URLByAppendingPathComponent:@"SourceBox" isDirectory:YES];
-                [[NSFileManager defaultManager] createDirectoryAtURL:base
+                [[NSFileManager defaultManager] createDirectoryAtURL:candidate
                                          withIntermediateDirectories:YES
                                                           attributes:nil error:NULL];
+                BOOL isDirectory = NO;
+                if ([[NSFileManager defaultManager]
+                        fileExistsAtPath:candidate.path
+                             isDirectory:&isDirectory] && isDirectory &&
+                    [candidate.path hasSuffix:@"LC-iOSNative/SourceBox"]) {
+                    base = candidate;
+                    break;
+                }
+            }
+            if (base != nil) {
+                LCNPSBMigrateLegacyRootDownloads(base, root, documentsRoot);
             }
         } @catch (NSException *exception) {
             base = nil;
