@@ -404,14 +404,20 @@ NSArray<NSDictionary *> *LCNPGitHubProxyList(void);
 NSString *_Nullable LCNPGitHubProxyCurrentBase(void);
 /// 手动选代理：记住选择并关自动轮换。
 void LCNPGitHubProxySelectBase(NSString *base);
-/// 刷新远程镜像列表（4 小时内不重复拉，force 除外）；
-/// 拉失败保留现有列表。completion 在主线程，带是否更新。
+/// 刷新远程镜像列表：有缓存且 4 小时内不重复拉（force 除外），
+/// 无缓存必拉（旧失败时间戳不锁死）；拉失败保留现有列表且不记
+/// 成功时间，下次进页/测速可重试。并发调用合并为一次拉取。
+/// completion 在主线程，带是否更新。
 void LCNPGitHubProxyRefreshList(BOOL force,
     void (^_Nullable completion)(BOOL updated));
-/// 逐个测速全部代理（Range 探针自家 Release 包，封顶 512KB），
-/// 结果落盘并重排；progress(done,total) 与 completion 在主线程。
+/// 测速全部代理（Range 探针自家 Release 包，封顶 256KB，
+/// 4 路并发），结果逐个落盘；item 在主线程逐个回调：testing=YES
+/// 为该代理开始测（done 为已完成数），testing=NO 为测完（done
+/// 已含本个，带 ok/速度 KB/s/延迟 ms）。completion 在主线程。
 void LCNPGitHubProxySpeedTest(
-    void (^_Nullable progress)(NSInteger done, NSInteger total),
+    void (^_Nullable item)(NSInteger done, NSInteger total,
+                           NSString *base, BOOL testing, BOOL ok,
+                           double speedKBs, double latencyMs),
     void (^_Nullable completion)(void));
 BOOL LCNPGitHubProxySpeedTesting(void);
 /// 下载候选计划：代理（当前/排序顺序，封顶 12 个）+ 直连原址

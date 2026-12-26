@@ -3875,12 +3875,22 @@ NSString *LCNPGitHubProxyCurrentBase(void) {
     return list.firstObject[@"base"];
 }
 
+static BOOL LCNPGHProxyRefreshing = NO;
+static NSMutableArray *LCNPGHProxyRefreshWaiters = nil;
+static NSTimeInterval LCNPGHProxyLastAttemptAt = 0;
+
 void LCNPGitHubProxyRefreshList(BOOL force,
     void (^completion)(BOOL updated)) {
+    NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+    BOOL hasCache = [LCNPGHProxyStored(@"listCache")
+        isKindOfClass:[NSArray class]] &&
+        [(NSArray *)LCNPGHProxyStored(@"listCache") count] > 0;
     NSTimeInterval fetchedAt =
         [LCNPGHProxyStored(@"listFetchedAt") doubleValue];
-    NSTimeInterval now = [NSDate date].timeIntervalSince1970;
-    if (!force && fetchedAt > 0 && now - fetchedAt < 4 * 3600) {
+    // 只有真拉到过列表才吃 4 小时节流；从没拉到（只剩内置兜底）
+    // 必重试，旧版失败先记的时间戳不再锁死列表。
+    if (!force && hasCache && fetchedAt > 0 &&
+        now - fetchedAt < 4 * 3600) {
         if (completion != nil) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 completion(NO);
@@ -3888,8 +3898,34 @@ void LCNPGitHubProxyRefreshList(BOOL force,
         }
         return;
     }
-    // 先记时间防并发重复拉；拉失败 4 小时内不再重试，保留现有列表。
-    LCNPGHProxyStore(@"listFetchedAt", @(now));
+    @synchronized ([LCNPEnv class]) {
+        if (LCNPGHProxyRefreshing) {
+            // 并发调用合并：等同一次拉取结果，不重复发请求。
+            if (completion != nil) {
+                if (LCNPGHProxyRefreshWaiters == nil) {
+                    LCNPGHProxyRefreshWaiters = [NSMutableArray array];
+                }
+                [LCNPGHProxyRefreshWaiters addObject:[completion copy]];
+            }
+            return;
+        }
+        // 无缓存时非强制调用 20 秒内不重复撞墙（进页/测速走 force）。
+        if (!force && !hasCache &&
+            now - LCNPGHProxyLastAttemptAt < 20.0) {
+            if (completion != nil) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    completion(NO);
+                });
+            }
+            return;
+        }
+        LCNPGHProxyRefreshing = YES;
+        LCNPGHProxyLastAttemptAt = now;
+        LCNPGHProxyRefreshWaiters = [NSMutableArray array];
+        if (completion != nil) {
+            [LCNPGHProxyRefreshWaiters addObject:[completion copy]];
+        }
+    }
     NSURL *url = [NSURL URLWithString:LCNPGHProxyRemoteListURL];
     NSMutableURLRequest *request =
         [NSMutableURLRequest requestWithURL:url];
@@ -3953,14 +3989,23 @@ void LCNPGitHubProxyRefreshList(BOOL force,
                 }
                 if (list.count > 0) {
                     LCNPGHProxyStore(@"listCache", list);
+                    // 成功才记时间；失败不记，下次可立即重试。
+                    LCNPGHProxyStore(@"listFetchedAt",
+                        @([NSDate date].timeIntervalSince1970));
                     updated = YES;
                 }
             }
         } @catch (NSException *exception) {}
         [session finishTasksAndInvalidate];
-        if (completion != nil) {
+        NSArray *waiters = nil;
+        @synchronized ([LCNPEnv class]) {
+            waiters = [LCNPGHProxyRefreshWaiters copy];
+            LCNPGHProxyRefreshWaiters = nil;
+            LCNPGHProxyRefreshing = NO;
+        }
+        if (waiters.count > 0) {
             dispatch_async(dispatch_get_main_queue(), ^{
-                completion(updated);
+                for (void (^waiter)(BOOL) in waiters) waiter(updated);
             });
         }
     }] resume];
@@ -4072,12 +4117,12 @@ NSArray<NSString *> *LCNPGitHubProxyCandidateURLs(NSString *original) {
 - (void)startWithURL:(NSURL *)url {
     NSMutableURLRequest *request =
         [NSMutableURLRequest requestWithURL:url];
-    request.timeoutInterval = 10.0;
-    [request setValue:@"bytes=0-524287" forHTTPHeaderField:@"Range"];
+    request.timeoutInterval = 8.0;
+    [request setValue:@"bytes=0-262143" forHTTPHeaderField:@"Range"];
     [request setValue:@"LC-iOSNative/1" forHTTPHeaderField:@"User-Agent"];
     NSURLSessionConfiguration *config =
         [NSURLSessionConfiguration ephemeralSessionConfiguration];
-    config.timeoutIntervalForRequest = 10.0;
+    config.timeoutIntervalForRequest = 8.0;
     config.HTTPMaximumConnectionsPerHost = 1;
     self.session = [NSURLSession sessionWithConfiguration:config
                                                  delegate:self
@@ -4087,9 +4132,9 @@ NSArray<NSString *> *LCNPGitHubProxyCandidateURLs(NSString *original) {
     [self.task resume];
     __weak typeof(self) weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
-        (int64_t)(10.0 * NSEC_PER_SEC)),
+        (int64_t)(8.0 * NSEC_PER_SEC)),
         dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-        [weakSelf completeWithOK:weakSelf.received >= 65536];
+        [weakSelf completeWithOK:weakSelf.received >= 32768];
     });
 }
 - (void)completeWithOK:(BOOL)ok {
@@ -4127,21 +4172,114 @@ didReceiveResponse:(NSURLResponse *)response
         self.firstByteAt = [NSDate date].timeIntervalSince1970;
     }
     self.received += (long long)data.length;
-    if (self.received >= 524288) [self completeWithOK:YES];
+    if (self.received >= 262144) [self completeWithOK:YES];
 }
 - (void)URLSession:(NSURLSession *)session
               task:(NSURLSessionTask *)task
 didCompleteWithError:(NSError *)error {
     if (self.done) return;
-    [self completeWithOK:error == nil && self.received >= 65536];
+    [self completeWithOK:error == nil && self.received >= 32768];
 }
 @end
 
 static BOOL LCNPGHProxyTesting = NO;
 BOOL LCNPGitHubProxySpeedTesting(void) { return LCNPGHProxyTesting; }
 
+/// 测速调度器：4 路并发逐个探针，逐个回调开始/结果。
+/// 旧版用弱引用块链推进，刷新回调一返回块链就释放，
+/// 测完第一个便停住、按钮永远停在测速中；改对象自保活到测完。
+@interface LCNPGHProxySpeedTester : NSObject
+@property (nonatomic, strong) NSArray<NSDictionary *> *list;
+@property (nonatomic, strong) NSMutableDictionary *results;
+@property (nonatomic, copy) void (^item)(NSInteger, NSInteger,
+    NSString *, BOOL, BOOL, double, double);
+@property (nonatomic, copy) void (^completion)(void);
+@property (nonatomic, assign) NSInteger nextIndex;
+@property (nonatomic, assign) NSInteger active;
+@property (nonatomic, assign) NSInteger done;
+- (void)start;
+@end
+
+static LCNPGHProxySpeedTester *LCNPGHProxyActiveTester = nil;
+
+@implementation LCNPGHProxySpeedTester
+- (void)start {
+    for (NSInteger i = 0; i < 4; i++) [self launchNext];
+}
+- (void)launchNext {
+    NSDictionary *entry = nil;
+    NSInteger doneSnapshot = 0;
+    @synchronized (self) {
+        if (self.nextIndex >= (NSInteger)self.list.count) return;
+        entry = self.list[self.nextIndex];
+        self.nextIndex += 1;
+        self.active += 1;
+        doneSnapshot = self.done;
+    }
+    NSInteger total = (NSInteger)self.list.count;
+    if (self.item != nil) {
+        void (^item)(NSInteger, NSInteger, NSString *, BOOL,
+                     BOOL, double, double) = self.item;
+        NSString *base = entry[@"base"];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            item(doneSnapshot, total, base, YES, NO, 0, 0);
+        });
+    }
+    NSString *probeURL = LCNPGHProxyURLString(
+        entry, LCNPGHProxyProbeOriginalURL);
+    LCNPGHProxyProbe *probe = [[LCNPGHProxyProbe alloc] init];
+    __block LCNPGHProxyProbe *held = probe;
+    __weak typeof(self) weakSelf = self;
+    probe.finish = ^(BOOL ok, double speed, double latency) {
+        held = nil;
+        [weakSelf finishEntry:entry ok:ok speed:speed
+                      latency:latency];
+    };
+    [probe startWithURL:[NSURL URLWithString:probeURL]];
+}
+- (void)finishEntry:(NSDictionary *)entry ok:(BOOL)ok
+              speed:(double)speed latency:(double)latency {
+    NSInteger doneSnapshot = 0;
+    BOOL allDone = NO;
+    @synchronized (self) {
+        self.results[entry[@"base"]] = @{
+            @"ok": @(ok),
+            @"speed": @(speed),
+            @"latency": @(latency),
+            @"at": @([NSDate date].timeIntervalSince1970),
+        };
+        LCNPGHProxyStore(@"speedResults", self.results);
+        self.active -= 1;
+        self.done += 1;
+        doneSnapshot = self.done;
+        allDone = self.done >= (NSInteger)self.list.count;
+    }
+    NSInteger total = (NSInteger)self.list.count;
+    if (self.item != nil) {
+        void (^item)(NSInteger, NSInteger, NSString *, BOOL,
+                     BOOL, double, double) = self.item;
+        NSString *base = entry[@"base"];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            item(doneSnapshot, total, base, NO, ok, speed, latency);
+        });
+    }
+    if (allDone) {
+        void (^completion)(void) = self.completion;
+        LCNPGHProxyTesting = NO;
+        LCNPGHProxyActiveTester = nil;
+        if (completion != nil) {
+            dispatch_async(dispatch_get_main_queue(), ^{ completion(); });
+        }
+        return;
+    }
+    [self launchNext];
+}
+@end
+
 void LCNPGitHubProxySpeedTest(
-    void (^progress)(NSInteger done, NSInteger total),
+    void (^item)(NSInteger done, NSInteger total, NSString *base,
+                 BOOL testing, BOOL ok, double speedKBs,
+                 double latencyMs),
     void (^completion)(void)) {
     if (LCNPGHProxyTesting) {
         if (completion != nil) {
@@ -4150,60 +4288,26 @@ void LCNPGitHubProxySpeedTest(
         return;
     }
     LCNPGHProxyTesting = YES;
-    LCNPGitHubProxyRefreshList(NO, ^(BOOL updated) {
+    // 测速前强制拉全列表：只剩内置兜底时也先把远程几十条拉回来再测。
+    LCNPGitHubProxyRefreshList(YES, ^(BOOL updated) {
         NSArray<NSDictionary *> *list = LCNPGitHubProxyList();
-        NSInteger total = MIN((NSInteger)list.count, 40);
-        if (total == 0) {
+        if (list.count == 0) {
             LCNPGHProxyTesting = NO;
             if (completion != nil) completion();
             return;
         }
-        NSMutableDictionary *results = [NSMutableDictionary dictionary];
+        LCNPGHProxySpeedTester *tester =
+            [[LCNPGHProxySpeedTester alloc] init];
+        tester.list = list.count > 60
+            ? [list subarrayWithRange:NSMakeRange(0, 60)] : list;
+        tester.results = [NSMutableDictionary dictionary];
         id stored = LCNPGHProxyStored(@"speedResults");
         if ([stored isKindOfClass:[NSDictionary class]]) {
-            [results addEntriesFromDictionary:stored];
+            [tester.results addEntriesFromDictionary:stored];
         }
-        __block NSInteger index = 0;
-        __block void (^next)(void) = nil;
-        __weak __block void (^weakNext)(void) = nil;
-        next = ^{
-            if (index >= total) {
-                LCNPGHProxyStore(@"speedResults", results);
-                LCNPGHProxyTesting = NO;
-                if (completion != nil) {
-                    dispatch_async(dispatch_get_main_queue(), ^{
-                        completion();
-                    });
-                }
-                return;
-            }
-            NSDictionary *entry = list[index];
-            NSString *probeURL = LCNPGHProxyURLString(
-                entry, LCNPGHProxyProbeOriginalURL);
-            LCNPGHProxyProbe *probe = [[LCNPGHProxyProbe alloc] init];
-            // 探针须活到回调：finish 块自引用保活，回调后释放。
-            __block LCNPGHProxyProbe *held = probe;
-            probe.finish = ^(BOOL ok, double speed, double latency) {
-                results[entry[@"base"]] = @{
-                    @"ok": @(ok),
-                    @"speed": @(speed),
-                    @"latency": @(latency),
-                    @"at": @([NSDate date].timeIntervalSince1970),
-                };
-                LCNPGHProxyStore(@"speedResults", results);
-                index += 1;
-                if (progress != nil) {
-                    NSInteger done = index;
-                    dispatch_async(dispatch_get_main_queue(), ^{
-                        progress(done, total);
-                    });
-                }
-                held = nil;
-                if (weakNext != nil) weakNext();
-            };
-            [probe startWithURL:[NSURL URLWithString:probeURL]];
-        };
-        weakNext = next;
-        next();
+        tester.item = item;
+        tester.completion = completion;
+        LCNPGHProxyActiveTester = tester;
+        [tester start];
     });
 }

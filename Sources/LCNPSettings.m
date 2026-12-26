@@ -1974,6 +1974,13 @@ static NSString *LCNPGitHubProxyCurrentDetail(void) {
 
 @interface LCNPGitHubProxyViewController : UITableViewController
 @property (nonatomic, strong) NSArray<NSDictionary *> *proxies;
+/// 正在测的代理 base 集合（行上显转圈+测速中）。
+@property (nonatomic, strong) NSMutableSet<NSString *> *testingBases;
+/// 本轮测完的逐行结果文案（测速中不重排，测完统一排序）。
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSString *>
+    *testDetails;
+@property (nonatomic, assign) BOOL loadingList;
+@property (nonatomic, assign) BOOL listFailed;
 @end
 
 @implementation LCNPGitHubProxyViewController
@@ -1991,9 +1998,14 @@ static NSString *LCNPGitHubProxyCurrentDetail(void) {
                target:self action:@selector(handleSpeedTest)];
     self.navigationItem.rightBarButtonItem = test;
     self.proxies = LCNPGitHubProxyList();
+    self.testingBases = [NSMutableSet set];
+    self.testDetails = [NSMutableDictionary dictionary];
+    // 进页强制拉远程全列表（几十条），不再吃失败节流只显兜底几条。
+    self.loadingList = YES;
     __weak typeof(self) weakSelf = self;
-    LCNPGitHubProxyRefreshList(NO, ^(BOOL updated) {
-        if (!updated) return;
+    LCNPGitHubProxyRefreshList(YES, ^(BOOL updated) {
+        weakSelf.loadingList = NO;
+        weakSelf.listFailed = !updated;
         weakSelf.proxies = LCNPGitHubProxyList();
         [weakSelf.tableView reloadData];
     });
@@ -2001,26 +2013,46 @@ static NSString *LCNPGitHubProxyCurrentDetail(void) {
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
-    self.proxies = LCNPGitHubProxyList();
+    if (!LCNPGitHubProxySpeedTesting()) {
+        self.proxies = LCNPGitHubProxyList();
+    }
     [self.tableView reloadData];
 }
 
 - (void)handleSpeedTest {
     if (LCNPGitHubProxySpeedTesting()) return;
     __weak typeof(self) weakSelf = self;
+    [self.testingBases removeAllObjects];
+    [self.testDetails removeAllObjects];
     self.navigationItem.rightBarButtonItem.title = @"测速中…";
     self.navigationItem.rightBarButtonItem.enabled = NO;
+    // 逐个回调：开始测的行转圈显测速中，测完即显速度/暂不可用，
+    // 标题进度 n/total 实时走；测速中保持行序不动，测完统一排序。
     LCNPGitHubProxySpeedTest(
-        ^(NSInteger done, NSInteger total) {
+        ^(NSInteger done, NSInteger total, NSString *base,
+          BOOL testing, BOOL ok, double speedKBs, double latencyMs) {
             weakSelf.navigationItem.rightBarButtonItem.title =
                 [NSString stringWithFormat:@"测速 %ld/%ld",
                     (long)done, (long)total];
-            weakSelf.proxies = LCNPGitHubProxyList();
+            if (testing) {
+                [weakSelf.testingBases addObject:base];
+            } else {
+                [weakSelf.testingBases removeObject:base];
+                weakSelf.testDetails[base] = ok
+                    ? [NSString stringWithFormat:@"%.0f KB/s · %.0f ms",
+                          speedKBs, latencyMs]
+                    : @"暂不可用";
+                // 测速前强制拉到的全列表同步进来（行序测完再排）。
+                if (weakSelf.proxies.count < (NSUInteger)total) {
+                    weakSelf.proxies = LCNPGitHubProxyList();
+                }
+            }
             [weakSelf.tableView reloadData];
         },
         ^{
             weakSelf.navigationItem.rightBarButtonItem.title = @"测速";
             weakSelf.navigationItem.rightBarButtonItem.enabled = YES;
+            [weakSelf.testingBases removeAllObjects];
             weakSelf.proxies = LCNPGitHubProxyList();
             [weakSelf.tableView reloadData];
         });
@@ -2043,7 +2075,19 @@ titleForFooterInSection:(NSInteger)section {
                @"低于 200 KB/s 时，按测速顺序自动换下一个，"
                @"最后直连。只对 GitHub 下载生效。";
     }
-    return nil;
+    if (self.loadingList) return @"正在拉取远程代理列表…";
+    if (self.listFailed && self.proxies.count <= 8) {
+        return @"远程列表拉取失败，先显示内置兜底；点右上测速会重试拉取。";
+    }
+    return [NSString stringWithFormat:@"共 %ld 条代理，点右上测速逐个测速排序。",
+        (long)self.proxies.count];
+}
+
+- (NSString *)tableView:(UITableView *)tableView
+titleForHeaderInSection:(NSInteger)section {
+    if (section != 1) return nil;
+    return [NSString stringWithFormat:@"代理 · %ld 条",
+        (long)self.proxies.count];
 }
 
 - (NSInteger)tableView:(UITableView *)tableView
@@ -2072,7 +2116,12 @@ titleForFooterInSection:(NSInteger)section {
     }
     NSDictionary *entry = self.proxies[indexPath.row];
     NSString *detail = nil;
-    if ([entry[@"hasMeasured"] boolValue]) {
+    BOOL testing = [self.testingBases containsObject:entry[@"base"]];
+    if (testing) {
+        detail = @"测速中…";
+    } else if (self.testDetails[entry[@"base"]] != nil) {
+        detail = self.testDetails[entry[@"base"]];
+    } else if ([entry[@"hasMeasured"] boolValue]) {
         detail = [entry[@"measuredOK"] boolValue]
             ? [NSString stringWithFormat:@"%.0f KB/s · %.0f ms",
                 [entry[@"measuredSpeed"] doubleValue],
@@ -2089,7 +2138,13 @@ titleForFooterInSection:(NSInteger)section {
             [UIColor systemBlueColor]),
         entry[@"label"], detail);
     cell.selectionStyle = UITableViewCellSelectionStyleDefault;
-    if ([entry[@"base"] isEqualToString:
+    if (testing) {
+        UIActivityIndicatorView *spinner = [[UIActivityIndicatorView alloc]
+            initWithActivityIndicatorStyle:
+                UIActivityIndicatorViewStyleMedium];
+        [spinner startAnimating];
+        cell.accessoryView = spinner;
+    } else if ([entry[@"base"] isEqualToString:
             LCNPGitHubProxyCurrentBase()]) {
         cell.accessoryType = UITableViewCellAccessoryCheckmark;
     }
