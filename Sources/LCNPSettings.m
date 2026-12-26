@@ -4733,7 +4733,7 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
                                           limit:0];
     if (body.length == 0) body = @"• 该版本没有提供更新说明。";
     NSString *title = [NSString stringWithFormat:
-        @"LC-iOSNative_v%@ 更新说明", info[@"version"] ?: @""];
+        @"LC-iOSNative_v%@", info[@"version"] ?: @""];
     NSString *message = [@"更新内容：\n" stringByAppendingString:body];
     UIAlertController *alert = [UIAlertController
         alertControllerWithTitle:title
