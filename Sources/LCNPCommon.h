@@ -224,6 +224,32 @@ BOOL LCNPInstanceMethodSignatureMatches(Class _Nullable cls,
 /// 当前 key window（遍历场景找 isKeyWindow），取不到返回 nil。
 + (nullable UIWindow *)currentKeyWindow;
 
+/// 多任务客体方向：先认 LC 原生 LCOrientationLock（仅 iPhone，
+/// 1=横屏、2=竖屏），未锁定时读客体 Info.plist 按设备族声明的
+/// UISupportedInterfaceOrientations。读不到有效声明返回 0，
+/// 调用方不强改方向。经典客体不走这里，由客体自身驱动场景。
++ (UIInterfaceOrientationMask)interfaceOrientationMaskForApp:
+    (nullable LCNPAppModel *)app;
+/// 客体已完全进入前台后调用：把插件根控制器支持方向切到客体
+/// 声明，并用 UIWindowScene 几何请求把宿主场景转到声明方向。
+/// 当前方向已在声明内只更新限制，不重复请求旋转。
++ (void)requestInterfaceOrientationsForApp:(nullable LCNPAppModel *)app;
+/// 回插件桌面/设置后调用：iPhone 桌面恢复竖屏，iPad 桌面
+/// 恢复全方向自适应（不把 iPad 横屏逻辑套到 iPhone）。
++ (void)requestDesktopInterfaceOrientations;
+/// 经典客体/逃生回 LC 原生界面前解除插件方向限制，只放开
+/// 支持方向、不主动旋转，方向交回客体/LC 本体。
++ (void)releaseInterfaceOrientationRestriction;
+/// 插件自建窗口根控制器当前应声明的支持方向。经典/LiveProcess
+/// 客体进程恒返回系统默认全方向，绝不限制客体自身旋转。
++ (UIInterfaceOrientationMask)currentSupportedInterfaceOrientations;
+
+@end
+
+/// 插件自建全屏窗口（悬浮球、切换卡、过渡层）的根控制器：
+/// 支持方向跟随当前桌面/客体状态，尺寸变化时回调重排。
+@interface LCNPSceneRootViewController : UIViewController
+@property (nonatomic, copy, nullable) void (^onSizeChange)(CGSize size);
 @end
 
 #pragma mark - 插件页面左边缘右滑返回

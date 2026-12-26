@@ -37,7 +37,7 @@ static BOOL LCNPSuppressingNativeChrome = NO;
 #pragma mark - 切换器根控制器（Home Indicator 控制）
 
 /// 切换器呈现时隐藏 Home Indicator，使用公开 API，不影响系统手势。
-@interface LCNPSwitcherRootViewController : UIViewController
+@interface LCNPSwitcherRootViewController : LCNPSceneRootViewController
 @property (nonatomic, assign) BOOL hideHomeIndicator;
 @end
 
@@ -1591,6 +1591,10 @@ static void LCNPVideoSignalCallback(CFNotificationCenterRef center,
 @property (nonatomic, assign) NSUInteger classicReturnToken;
 @property (nonatomic, weak) LCNPGuestState *lastVisibleState;
 @property (nonatomic, weak) LCNPGuestState *previousState;
+@property (nonatomic, strong) LCNPAppModel *pendingOrientationApp;
+@property (nonatomic, weak) LCNPGuestState *lastOrientationState;
+@property (nonatomic, assign) NSTimeInterval lastOrientationCheckAt;
+@property (nonatomic, assign) UIInterfaceOrientationMask lastOrientationMask;
 - (void)dismissStateToDesktop:(LCNPGuestState *)state;
 - (void)dismissStateToDesktop:(LCNPGuestState *)state
                    completion:(nullable void (^)(void))completion;
@@ -1615,6 +1619,9 @@ static void LCNPVideoSignalCallback(CFNotificationCenterRef center,
 - (void)updateIdentifiersForState:(LCNPGuestState *)state;
 - (void)pollTick;
 - (void)captureSnapshotForState:(LCNPGuestState *)state;
+- (void)captureSnapshotForState:(LCNPGuestState *)state
+                    renderImage:(BOOL)renderImage;
+- (void)applyOrientationForState:(LCNPGuestState *)state;
 - (void)installNativeChromeHooksIfNeeded;
 - (void)suppressNativeMultitaskChrome;
 - (void)setNativeDockCollapsed:(id)dockManager;
@@ -2446,6 +2453,25 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
                 break;
             }
         }
+        self.pendingOrientationApp = nil;
+        __weak typeof(self) weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                     (int64_t)(0.50 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            if (strongSelf == nil || strongSelf.switcherPresented) return;
+            for (LCNPGuestState *state in strongSelf.states) {
+                if ([strongSelf isStateForegroundVisible:state] &&
+                    ![[LCNPDesktopManager sharedManager]
+                        isDesktopVisible]) {
+                    [strongSelf applyOrientationForState:state];
+                    return;
+                }
+            }
+            if ([[LCNPDesktopManager sharedManager] isDesktopVisible]) {
+                [LCNPEnv requestDesktopInterfaceOrientations];
+            }
+        });
     } @catch (NSException *exception) {
     }
 }
@@ -2663,6 +2689,67 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
     [self noteVisibleState:state];
 }
 
+/// 客体完全进入前台后按其声明/旋转锁定请求宿主场景方向。
+/// 冷启动先记 pending 模型，客体出现后认准同一应用再请求，
+/// 不在桌面打开克隆动画中途旋转打乱克隆几何；恢复/竖列/
+/// 切换卡在交接完成点调用，轮询只兜底 launch URL 带回等路径。
+- (void)applyOrientationForState:(LCNPGuestState *)state {
+    if (state == nil || state.transitioning || self.switcherPresented ||
+        [[LCNPDesktopManager sharedManager] isDesktopVisible] ||
+        ![self isStateForegroundVisible:state]) {
+        return;
+    }
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if (state == self.lastOrientationState &&
+        now - self.lastOrientationCheckAt < 10.0) {
+        UIWindowScene *scene = [LCNPEnv foregroundWindowScene];
+        UIInterfaceOrientation current = scene.interfaceOrientation;
+        UIInterfaceOrientationMask mask =
+            [LCNPEnv currentSupportedInterfaceOrientations];
+        // 必须仍是上次为该客体设定的掩码才可跳过：回桌面后
+        // desired 已换成桌面竖屏，10 秒内恢复同一横屏客体时
+        // 当前竖屏虽在桌面掩码内，也必须重新请求横屏。
+        if (mask == self.lastOrientationMask &&
+            current != UIInterfaceOrientationUnknown &&
+            (mask & (1 << current)) != 0) {
+            return;
+        }
+    }
+    LCNPAppModel *app = nil;
+    LCNPAppModel *pending = self.pendingOrientationApp;
+    if (pending != nil &&
+        ((pending.folderName.length > 0 &&
+          [pending.folderName isEqualToString:state.folderName]) ||
+         (pending.bundleId.length > 0 &&
+          [pending.bundleId isEqualToString:state.bundleId]) ||
+         [self state:state matchesApp:pending] ||
+         [self state:state looselyMatchesApp:pending])) {
+        app = pending;
+    }
+    if (app == nil) app = [self appForSwitcherState:state];
+    if (app == nil) return;
+    self.lastOrientationState = state;
+    self.lastOrientationCheckAt = now;
+    if (app == pending) self.pendingOrientationApp = nil;
+    [LCNPEnv requestInterfaceOrientationsForApp:app];
+    self.lastOrientationMask =
+        [LCNPEnv currentSupportedInterfaceOrientations];
+}
+
+- (void)applyOrientationForVisibleGuest {
+    LCNPGuestState *state = self.lastVisibleState;
+    if (state == nil || ![self isStateForegroundVisible:state]) {
+        state = nil;
+        for (LCNPGuestState *candidate in self.states) {
+            if ([self isStateForegroundVisible:candidate]) {
+                state = candidate;
+                break;
+            }
+        }
+    }
+    [self applyOrientationForState:state];
+}
+
 - (BOOL)hasVisibleGuestWindow {
     @try {
         for (LCNPGuestState *state in self.states) {
@@ -2847,6 +2934,7 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
             }
             anyVisible = YES;
             if ([self isStateFullyEnteredForVideoResume:state]) {
+                [self applyOrientationForState:state];
                 if (!state.videoWasVisible) {
                     // 客体已完全进入应用页面（启动链接带回等路径）：
                     // 恢复被自动暂停的视频。信号发不出时
@@ -2930,6 +3018,11 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
 /// 渲染；渲染成图另有节流（见 nextSnapshotAt），节流期内
 /// 只刷新活快照视图，图用稍旧的旧图，预览始终有图可用。
 - (void)captureSnapshotForState:(LCNPGuestState *)state {
+    [self captureSnapshotForState:state renderImage:YES];
+}
+
+- (void)captureSnapshotForState:(LCNPGuestState *)state
+                    renderImage:(BOOL)renderImage {
     UIView *guestView = state.guestView;
     if (guestView == nil || guestView.hidden ||
         CGRectIsEmpty(guestView.bounds)) {
@@ -2944,6 +3037,12 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
             !CGRectIsEmpty(liveSnapshot.bounds)) {
             [liveSnapshot removeFromSuperview];
             state.snapshotView = liveSnapshot;
+        }
+        if (!renderImage) {
+            // 首页返回/切换动画只用活快照克隆：不在动画首帧
+            // 同步渲染成图、抽样查空白或截整窗裁剪。旧图保留
+            // 作兜底，下一次显式截图再刷新。
+            return;
         }
         if (attemptAt < state.nextSnapshotAt) {
             // 刚截过（成功图还新鲜，或刚失败/空白）：活快照
@@ -3022,15 +3121,32 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
     clone.clipsToBounds = YES;
     clone.layer.cornerCurve = kCACornerCurveContinuous;
     clone.userInteractionEnabled = NO;
+    UIView *liveSnapshot = state.snapshotView;
     UIImage *snapshot = state.snapshotImage;
-    if (snapshot != nil) {
-        UIImageView *imageView = [[UIImageView alloc] initWithImage:snapshot];
-        imageView.frame = clone.bounds;
-        imageView.autoresizingMask =
+    if ((liveSnapshot != nil && !CGRectIsEmpty(liveSnapshot.bounds)) ||
+        snapshot != nil) {
+        UIView *snapshotContent = nil;
+        if (liveSnapshot != nil && !CGRectIsEmpty(liveSnapshot.bounds)) {
+            // 活快照走系统合成，首页返回不再等同步渲染成图；
+            // 动画结束在 animateTransitionClone 里复位几何，
+            // 切换卡下次仍可按原 bounds 缩放复用。
+            [liveSnapshot removeFromSuperview];
+            liveSnapshot.transform = CGAffineTransformIdentity;
+            liveSnapshot.alpha = 1.0;
+            liveSnapshot.clipsToBounds = YES;
+            snapshotContent = liveSnapshot;
+        } else {
+            UIImageView *imageView =
+                [[UIImageView alloc] initWithImage:snapshot];
+            imageView.contentMode = UIViewContentModeScaleAspectFill;
+            snapshotContent = imageView;
+        }
+        snapshotContent.frame = clone.bounds;
+        snapshotContent.autoresizingMask =
             UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        imageView.contentMode = UIViewContentModeScaleAspectFill;
-        imageView.tag = 3001;
-        [clone addSubview:imageView];
+        snapshotContent.userInteractionEnabled = NO;
+        snapshotContent.tag = 3001;
+        [clone addSubview:snapshotContent];
         // 打开时盖在快照上的图标层（默认藏，关闭收回不用）：
         // 图标原位展开、快照淡入，照原生 iOS，不露迷你应用画面。
         LCNPAppModel *app = [self appForSwitcherState:state];
@@ -3119,7 +3235,8 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
     // 桌面 Normal+1 之上、切换器 StatusBar+1 与悬浮球 StatusBar+2 之下。
     window.windowLevel = UIWindowLevelNormal + 2.0;
     window.backgroundColor = [UIColor clearColor];
-    UIViewController *root = [[UIViewController alloc] init];
+    LCNPSceneRootViewController *root =
+        [[LCNPSceneRootViewController alloc] init];
     root.view.backgroundColor = [UIColor clearColor];
     root.view.userInteractionEnabled = NO;
     window.rootViewController = root;
@@ -3150,6 +3267,19 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
         completed = YES;
         __strong typeof(weakSelf) strongSelf = weakSelf;
         void (^teardown)(void) = ^{
+            UIView *liveSnapshot = state.snapshotView;
+            if (liveSnapshot != nil &&
+                liveSnapshot.superview == clone) {
+                [liveSnapshot removeFromSuperview];
+                CGRect restoreBounds = state.guestView.bounds;
+                if (CGRectIsEmpty(restoreBounds)) {
+                    restoreBounds = scene.coordinateSpace.bounds;
+                }
+                liveSnapshot.transform = CGAffineTransformIdentity;
+                liveSnapshot.alpha = 1.0;
+                liveSnapshot.autoresizingMask = UIViewAutoresizingNone;
+                liveSnapshot.frame = restoreBounds;
+            }
             window.hidden = YES;
             [strongSelf.transitionWindows removeObject:window];
             if (completion != nil) completion();
@@ -3370,7 +3500,10 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
                      animated:(BOOL)animated
                    completion:(void (^)(void))completion {
     UIView *guestView = state.guestView;
-    [self captureSnapshotForState:state];
+    [self captureSnapshotForState:state renderImage:NO];
+    if (state.snapshotView == nil && state.snapshotImage == nil) {
+        [self captureSnapshotForState:state renderImage:YES];
+    }
     state.dismissGeneration += 1;
     NSUInteger generation = state.dismissGeneration;
     CGRect fromFrame = guestView != nil
@@ -3419,10 +3552,6 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
     (void (^)(void))completion {
     @try {
         [self dismissAppSwitcher];
-        for (UIViewController *viewController in
-             [self discoverGuestViewControllers]) {
-            [self installStateForViewController:viewController];
-        }
         [self cleanupDeadStates];
         NSMutableArray<LCNPGuestState *> *visibleStates =
             [NSMutableArray array];
@@ -3431,7 +3560,23 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
                 [visibleStates addObject:state];
             }
         }
+        if (visibleStates.count == 0) {
+            // 已有可见客体时不全窗递归发现：状态由创建钩子与
+            // 轮询维护，递归扫全部窗口/视图堵在回桌面动画首帧。
+            // 一份状态都没有时才发现兜底，防漏收未登记客体。
+            for (UIViewController *viewController in
+                 [self discoverGuestViewControllers]) {
+                [self installStateForViewController:viewController];
+            }
+            [self cleanupDeadStates];
+            for (LCNPGuestState *state in self.states) {
+                if ([self isStateForegroundVisible:state]) {
+                    [visibleStates addObject:state];
+                }
+            }
+        }
         if (visibleStates.count == 0) return NO;
+        self.pendingOrientationApp = nil;
         for (LCNPGuestState *state in visibleStates) {
             [self pauseVideoForState:state];
         }
@@ -3488,6 +3633,18 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
             if (app.folderName.length > 0) {
                 state.folderName = app.folderName;
             }
+        }
+        NSDictionary *info = [LCNPEnv appInfoDictionaryForApp:app];
+        BOOL classicLaunch = state == nil &&
+            ([info[@"MultitaskSpecified"] integerValue] == 1 ||
+             [info[@"classicMode"] boolValue]);
+        if (classicLaunch) {
+            // 经典/明确非多任务冷启动由客体自身驱动方向，
+            // 先放开上一个多任务客体留下的插件限制。
+            self.pendingOrientationApp = nil;
+            [LCNPEnv releaseInterfaceOrientationRestriction];
+        } else {
+            self.pendingOrientationApp = app;
         }
         [self noteVisibleState:state];
     } @catch (NSException *exception) {
@@ -3646,10 +3803,11 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
                 }
             }
         }
-        // 打开前给前台客体补一张最新快照，卡片预览是真画面。
+        // 打开前给前台客体补一张最新活快照，卡片预览是真画面；
+        // 不同步渲染成图堵切换卡入场首帧。
         for (LCNPGuestState *state in states) {
             if ([self isStateForegroundVisible:state]) {
-                [self captureSnapshotForState:state];
+                [self captureSnapshotForState:state renderImage:NO];
             }
         }
         LCNPGuestState *previouslySelected = nil;
@@ -3997,6 +4155,17 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
         [[LCNPSwitcherRootViewController alloc] init];
     root.view.backgroundColor = [UIColor clearColor];
     root.hideHomeIndicator = YES;
+    __weak typeof(self) weakSelf = self;
+    root.onSizeChange = ^(CGSize size) {
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (strongSelf == nil || !strongSelf.switcherPresented ||
+            strongSelf.switcherDismissing) {
+            return;
+        }
+        strongSelf.switcherWindow.frame =
+            strongSelf.switcherWindow.windowScene.coordinateSpace.bounds;
+        [strongSelf buildAppSwitcherAnimated:NO];
+    };
     window.rootViewController = root;
     self.switcherWindow = window;
     self.switcherRootViewController = root;
@@ -4474,8 +4643,11 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
     CGFloat startCorner =
         MIN(40.0, MAX(28.0, fromFrame.size.width * 0.13));
 
-    // 最新快照，保证内容连续不闪白。
-    [self captureSnapshotForState:state];
+    // 最新活快照，保证内容连续不闪白，不同步渲染成图。
+    [self captureSnapshotForState:state renderImage:NO];
+    if (state.snapshotView == nil && state.snapshotImage == nil) {
+        [self captureSnapshotForState:state renderImage:YES];
+    }
 
     // 锁定切换器，防止重复点击/上滑打断。
     self.switcherDismissing = YES;
@@ -5201,7 +5373,12 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
     }
     UIView *guestView = state.guestView;
     BOOL wasVisible = [self isStateForegroundVisible:state];
-    if (wasVisible) [self captureSnapshotForState:state];
+    if (wasVisible) {
+        [self captureSnapshotForState:state renderImage:NO];
+        if (state.snapshotView == nil && state.snapshotImage == nil) {
+            [self captureSnapshotForState:state renderImage:YES];
+        }
+    }
     state.transitioning = YES;
     state.originalTransform = guestView.transform;
     state.originalCornerRadius = guestView.layer.cornerRadius;
@@ -5271,6 +5448,7 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
     // 不预置已恢复：桌面还没藏好/信号发不出时保持 NO，轮询补发。
     state.videoWasVisible = NO;
     [[LCNPDesktopManager sharedManager] guestReturnedToForeground];
+    [self applyOrientationForState:state];
     [self resumeVideoForState:state];
 }
 
@@ -5335,7 +5513,10 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
         [self activateStateDirectly:state];
         return YES;
     }
-    [self captureSnapshotForState:state];
+    [self captureSnapshotForState:state renderImage:NO];
+    if (state.snapshotView == nil && state.snapshotImage == nil) {
+        [self captureSnapshotForState:state renderImage:YES];
+    }
     state.minimizedByPlugin = NO;
     state.hiddenFallback = NO;
     state.dismissGeneration += 1;
@@ -5370,6 +5551,7 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
         [strongSelf noteVisibleState:state];
         state.videoWasVisible = NO;
         [[LCNPDesktopManager sharedManager] guestReturnedToForeground];
+        [strongSelf applyOrientationForState:state];
         [strongSelf resumeVideoForState:state];
     }];
     return YES;
@@ -5436,6 +5618,7 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
             [strongSelf noteVisibleState:state];
             state.videoWasVisible = NO;
             [[LCNPDesktopManager sharedManager] guestReturnedToForeground];
+            [strongSelf applyOrientationForState:state];
             [strongSelf resumeVideoForState:state];
             return;
         }
@@ -5552,7 +5735,8 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
         overlay.frame = screenBounds;
         overlay.windowLevel = UIWindowLevelStatusBar;
         overlay.backgroundColor = [UIColor clearColor];
-        UIViewController *overlayController = [[UIViewController alloc] init];
+        LCNPSceneRootViewController *overlayController =
+            [[LCNPSceneRootViewController alloc] init];
         overlayController.view.backgroundColor = [UIColor clearColor];
         overlay.rootViewController = overlayController;
         self.classicOverlayWindow = overlay;

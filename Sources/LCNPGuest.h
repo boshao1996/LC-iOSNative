@@ -70,6 +70,9 @@ NS_ASSUME_NONNULL_BEGIN
 /// 插件主动启动/唤回某应用前调用：清掉该客体的“已最小化回桌面”标记，
 /// 轮询恢复按真实前台客体处理。
 - (void)noteGuestLaunchForApp:(LCNPAppModel *)app;
+/// 桌面已藏、客体完全露在前台后调用：按当前客体声明/旋转
+/// 锁定请求宿主场景方向（横屏游戏进横屏、竖屏应用回竖屏）。
+- (void)applyOrientationForVisibleGuest;
 /// 用户明确逃生回 LC 原生界面时调用：清掉全部最小化标记，之后在原生
 /// 界面里恢复客体也能被轮询正常识别。
 - (void)clearMinimizedMarks;

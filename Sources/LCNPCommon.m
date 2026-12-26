@@ -20,6 +20,10 @@ NSString *const LCNPAppearanceModeChangedNotification =
 
 static const void *LCNPAppearanceWindowTagKey =
     &LCNPAppearanceWindowTagKey;
+static UIInterfaceOrientationMask LCNPDesiredOrientationMask = 0;
+static UIInterfaceOrientationMask LCNPLastOrientationRequestMask = 0;
+static NSTimeInterval LCNPLastOrientationRequestAt = 0;
+static NSUInteger LCNPDesiredOrientationGeneration = 0;
 
 LCNPAppearanceMode LCNPAppearanceModeCurrent(void) {
     // 不缓存：宿主改了选择，经典客体进程下次建窗也要读到新值。
@@ -3091,6 +3095,252 @@ static id LCNPAppInfoInitSwizzled(id target, SEL selector, id bundlePath) {
     } @catch (NSException *exception) {
         return nil;
     }
+}
+
+#pragma mark 客体/桌面方向
+
++ (UIInterfaceOrientationMask)defaultOrientationMask {
+    return UIDevice.currentDevice.userInterfaceIdiom ==
+            UIUserInterfaceIdiomPad
+        ? UIInterfaceOrientationMaskAll
+        : UIInterfaceOrientationMaskAllButUpsideDown;
+}
+
++ (UIInterfaceOrientationMask)desktopOrientationMask {
+    return UIDevice.currentDevice.userInterfaceIdiom ==
+            UIUserInterfaceIdiomPad
+        ? UIInterfaceOrientationMaskAll
+        : UIInterfaceOrientationMaskPortrait;
+}
+
++ (UIInterfaceOrientationMask)currentSupportedInterfaceOrientations {
+    // 经典/LiveProcess 客体进程里的悬浮球根控制器绝不能限制
+    // 客体自身方向；宿主进程才跟随桌面/多任务客体状态。
+    if ([self isLiveProcess] || [self isClassicGuestProcess]) {
+        return [self defaultOrientationMask];
+    }
+    return LCNPDesiredOrientationMask != 0
+        ? LCNPDesiredOrientationMask
+        : [self defaultOrientationMask];
+}
+
++ (UIInterfaceOrientationMask)orientationMaskFromDeclarations:(id)value {
+    if (![value isKindOfClass:[NSArray class]]) return 0;
+    UIInterfaceOrientationMask mask = 0;
+    for (id entry in (NSArray *)value) {
+        if (![entry isKindOfClass:[NSString class]]) continue;
+        NSString *name = (NSString *)entry;
+        if ([name isEqualToString:@"UIInterfaceOrientationPortrait"]) {
+            mask |= UIInterfaceOrientationMaskPortrait;
+        } else if ([name isEqualToString:
+                       @"UIInterfaceOrientationPortraitUpsideDown"]) {
+            mask |= UIInterfaceOrientationMaskPortraitUpsideDown;
+        } else if ([name isEqualToString:
+                       @"UIInterfaceOrientationLandscapeLeft"]) {
+            mask |= UIInterfaceOrientationMaskLandscapeLeft;
+        } else if ([name isEqualToString:
+                       @"UIInterfaceOrientationLandscapeRight"]) {
+            mask |= UIInterfaceOrientationMaskLandscapeRight;
+        }
+    }
+    return mask;
+}
+
++ (UIInterfaceOrientationMask)interfaceOrientationMaskForApp:
+    (LCNPAppModel *)app {
+    @try {
+        if (app == nil || app.isPluginPseudoApp || app.appURL == nil) {
+            return 0;
+        }
+        // LC 原生旋转锁定只在 iPhone 提供：用户明确锁横/竖时
+        // 优先于客体声明；禁用或 iPad 不认这份旧值。
+        if (UIDevice.currentDevice.userInterfaceIdiom ==
+                UIUserInterfaceIdiomPhone) {
+            NSInteger lock = [[self appInfoDictionaryForApp:app]
+                [@"LCOrientationLock"] integerValue];
+            if (lock == 1) return UIInterfaceOrientationMaskLandscape;
+            if (lock == 2) return UIInterfaceOrientationMaskPortrait;
+        }
+        NSString *infoPath = [[app.appURL
+            URLByAppendingPathComponent:@"Info.plist"] path];
+        NSDictionary *info =
+            [NSDictionary dictionaryWithContentsOfFile:infoPath];
+        if (![info isKindOfClass:[NSDictionary class]]) return 0;
+        // 按客体自己的设备族选声明：iPhone 应用在 iPad 上仍认
+        // ~iphone，iPad 应用认 ~ipad；没写设备族才按当前设备。
+        BOOL prefersPad = UIDevice.currentDevice.userInterfaceIdiom ==
+            UIUserInterfaceIdiomPad;
+        id families = info[@"UIDeviceFamily"];
+        if ([families isKindOfClass:[NSArray class]]) {
+            BOOL hasPhone = NO;
+            BOOL hasPad = NO;
+            for (id family in (NSArray *)families) {
+                if (![family isKindOfClass:[NSNumber class]]) continue;
+                if ([family integerValue] == 1) hasPhone = YES;
+                if ([family integerValue] == 2) hasPad = YES;
+            }
+            if (hasPad && !hasPhone) prefersPad = YES;
+            if (hasPhone && !hasPad) prefersPad = NO;
+        }
+        NSString *specificKey = prefersPad
+            ? @"UISupportedInterfaceOrientations~ipad"
+            : @"UISupportedInterfaceOrientations~iphone";
+        UIInterfaceOrientationMask mask =
+            [self orientationMaskFromDeclarations:info[specificKey]];
+        if (mask == 0) {
+            mask = [self orientationMaskFromDeclarations:
+                info[@"UISupportedInterfaceOrientations"]];
+        }
+        return mask;
+    } @catch (NSException *exception) {
+        return 0;
+    }
+}
+
++ (void)refreshPluginRootOrientationSupport {
+    @try {
+        for (UIWindow *window in [self allWindows]) {
+            if (objc_getAssociatedObject(window,
+                    LCNPAppearanceWindowTagKey) == nil) {
+                continue;
+            }
+            UIViewController *controller = window.rootViewController;
+            while (controller != nil) {
+                [controller
+                    setNeedsUpdateOfSupportedInterfaceOrientations];
+                controller = controller.presentedViewController;
+            }
+        }
+    } @catch (NSException *exception) {
+    }
+}
+
++ (void)applyDesiredOrientationMask:(UIInterfaceOrientationMask)mask
+                     requestGeometry:(BOOL)requestGeometry {
+    if (mask == 0 || [self isLiveProcess] ||
+        [self isClassicGuestProcess]) {
+        return;
+    }
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self applyDesiredOrientationMask:mask
+                              requestGeometry:requestGeometry];
+        });
+        return;
+    }
+    @try {
+        BOOL maskChanged = LCNPDesiredOrientationMask != mask;
+        LCNPDesiredOrientationMask = mask;
+        if (maskChanged) {
+            LCNPDesiredOrientationGeneration += 1;
+            [self refreshPluginRootOrientationSupport];
+        }
+        if (!requestGeometry) return;
+        UIWindowScene *scene = [self foregroundWindowScene];
+        if (scene == nil) return;
+        UIInterfaceOrientation current = scene.interfaceOrientation;
+        if (current != UIInterfaceOrientationUnknown &&
+            (mask & (1 << current)) != 0) {
+            return; // 已在声明方向内，多方向应用随设备转，不强拉。
+        }
+        NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+        if (!maskChanged &&
+            LCNPLastOrientationRequestMask == mask &&
+            now - LCNPLastOrientationRequestAt < 1.0) {
+            return; // 轮询兜底不连发几何请求，失败后下一轮再试。
+        }
+        LCNPLastOrientationRequestMask = mask;
+        LCNPLastOrientationRequestAt = now;
+        NSUInteger generation = LCNPDesiredOrientationGeneration;
+        UIWindowSceneGeometryPreferencesIOS *preferences =
+            [[UIWindowSceneGeometryPreferencesIOS alloc]
+                initWithInterfaceOrientations:mask];
+        [scene requestGeometryUpdateWithPreferences:preferences
+                                       errorHandler:^(NSError *error) {
+            // 宿主根控制器/系统一时拒绝时只延后重试一次；
+            // 期间已切到别的客体/桌面则代次不符，绝不拉错方向。
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                         (int64_t)(0.45 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                if (generation != LCNPDesiredOrientationGeneration ||
+                    LCNPDesiredOrientationMask != mask) {
+                    return;
+                }
+                LCNPLastOrientationRequestAt = 0;
+                [self applyDesiredOrientationMask:mask
+                                  requestGeometry:YES];
+            });
+        }];
+    } @catch (NSException *exception) {
+    }
+}
+
++ (void)requestInterfaceOrientationsForApp:(LCNPAppModel *)app {
+    UIInterfaceOrientationMask mask =
+        [self interfaceOrientationMaskForApp:app];
+    if (mask == 0) {
+        // 声明读不到不硬猜：放开旧客体限制，避免串到下一个应用。
+        [self releaseInterfaceOrientationRestriction];
+        return;
+    }
+    [self applyDesiredOrientationMask:mask requestGeometry:YES];
+}
+
++ (void)requestDesktopInterfaceOrientations {
+    [self applyDesiredOrientationMask:[self desktopOrientationMask]
+                      requestGeometry:YES];
+}
+
++ (void)releaseInterfaceOrientationRestriction {
+    [self applyDesiredOrientationMask:[self defaultOrientationMask]
+                      requestGeometry:NO];
+}
+
+@end
+
+@implementation LCNPSceneRootViewController
+
+- (BOOL)shouldAutorotate {
+    return YES;
+}
+
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations {
+    return [LCNPEnv currentSupportedInterfaceOrientations];
+}
+
+- (UIInterfaceOrientation)preferredInterfaceOrientationForPresentation {
+    UIInterfaceOrientationMask mask =
+        [LCNPEnv currentSupportedInterfaceOrientations];
+    UIWindowScene *scene = self.view.window.windowScene ?:
+        [LCNPEnv foregroundWindowScene];
+    UIInterfaceOrientation current = scene.interfaceOrientation;
+    if (current != UIInterfaceOrientationUnknown &&
+        (mask & (1 << current)) != 0) {
+        return current;
+    }
+    if ((mask & UIInterfaceOrientationMaskPortrait) != 0) {
+        return UIInterfaceOrientationPortrait;
+    }
+    if ((mask & UIInterfaceOrientationMaskLandscapeRight) != 0) {
+        return UIInterfaceOrientationLandscapeRight;
+    }
+    if ((mask & UIInterfaceOrientationMaskLandscapeLeft) != 0) {
+        return UIInterfaceOrientationLandscapeLeft;
+    }
+    return UIInterfaceOrientationPortraitUpsideDown;
+}
+
+- (void)viewWillTransitionToSize:(CGSize)size
+       withTransitionCoordinator:
+           (id<UIViewControllerTransitionCoordinator>)coordinator {
+    [super viewWillTransitionToSize:size
+          withTransitionCoordinator:coordinator];
+    void (^onSizeChange)(CGSize) = self.onSizeChange;
+    if (onSizeChange == nil) return;
+    [coordinator animateAlongsideTransition:nil
+        completion:^(id<UIViewControllerTransitionCoordinatorContext> context) {
+        onSizeChange(size);
+    }];
 }
 
 @end

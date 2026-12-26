@@ -165,7 +165,7 @@ static IMP LCNPFloatingBallOriginalSendEventIMP = NULL;
 
 @interface LCNPFloatingBallManager ()
 @property (nonatomic, strong) LCNPFloatingWindow *window;
-@property (nonatomic, strong) UIViewController *rootViewController;
+@property (nonatomic, strong) LCNPSceneRootViewController *rootViewController;
 @property (nonatomic, strong) LCNPBallView *ball;
 @property (nonatomic, assign) BOOL classicMode;
 @property (nonatomic, assign) BOOL classicInstallRequested;
@@ -390,9 +390,29 @@ static IMP LCNPFloatingBallOriginalSendEventIMP = NULL;
     window.frame = scene.coordinateSpace.bounds;
     window.windowLevel = UIWindowLevelStatusBar + 2.0;
     window.backgroundColor = [UIColor clearColor];
-    UIViewController *root = [[UIViewController alloc] init];
+    LCNPSceneRootViewController *root =
+        [[LCNPSceneRootViewController alloc] init];
     root.view.backgroundColor = [UIColor clearColor];
     root.view.userInteractionEnabled = YES;
+    __weak typeof(self) weakSelf = self;
+    root.onSizeChange = ^(CGSize size) {
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (strongSelf == nil || strongSelf.activeTouch != nil ||
+            strongSelf.panning) {
+            return;
+        }
+        // 横竖屏切换后按吸附边/比例重排球；竖列展开中按
+        // 新高度与球心重建，首页/设置位置不留在旧坐标。
+        (void)size;
+        UIWindowScene *scene = strongSelf.window.windowScene;
+        if (scene != nil) {
+            strongSelf.window.frame = scene.coordinateSpace.bounds;
+        }
+        [strongSelf layoutBallAnimated:NO];
+        if (strongSelf.dockExpanded) {
+            [strongSelf rebuildDock];
+        }
+    };
     window.rootViewController = root;
     self.rootViewController = root;
     self.window = window;
@@ -1138,9 +1158,13 @@ static const CGFloat LCNPdockItemSpacing = 10.0;
     for (LCNPAppModel *app in apps) {
         [keys addObject:app.folderName ?: app.bundleId ?: @""];
     }
-    // 直径入签名：球大小改了，展开中的竖列也要按新大小重建。
-    [keys addObject:[NSString stringWithFormat:@"d%.0f",
-                     [self dockItemDiameter]]];
+    // 直径与窗口几何入签名：球大小或横竖屏改了，展开中的
+    // 竖列也要按新大小/新高度/新球心重建。
+    [keys addObject:[NSString stringWithFormat:@"d%.0f-%.0fx%.0f-%.0f,%.0f",
+                     [self dockItemDiameter],
+                     CGRectGetWidth(self.window.bounds),
+                     CGRectGetHeight(self.window.bounds),
+                     self.ball.center.x, self.ball.center.y]];
     return [keys componentsJoinedByString:@"|"];
 }
 

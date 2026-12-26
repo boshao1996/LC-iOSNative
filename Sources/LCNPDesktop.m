@@ -1632,6 +1632,7 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
 @property (nonatomic, weak) UIView *folderOverlayContentView;
 @property (nonatomic, weak) UIView *folderOverlayBackdropView;
 @property (nonatomic, weak) LCNPAppIconView *folderOverlayIconView;
+@property (nonatomic, weak) UITapGestureRecognizer *folderBlankTapGesture;
 @property (nonatomic, weak) UITextField *folderTitleField;
 @property (nonatomic, weak) UIPageControl *folderPageControl;
 @property (nonatomic, assign) NSUInteger searchRestoreToken;
@@ -1931,6 +1932,36 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
 
 - (UIStatusBarStyle)preferredStatusBarStyle {
     return UIStatusBarStyleLightContent;
+}
+
+- (BOOL)shouldAutorotate {
+    return YES;
+}
+
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations {
+    return [LCNPEnv currentSupportedInterfaceOrientations];
+}
+
+- (UIInterfaceOrientation)preferredInterfaceOrientationForPresentation {
+    UIInterfaceOrientationMask mask =
+        [LCNPEnv currentSupportedInterfaceOrientations];
+    UIWindowScene *scene = self.view.window.windowScene ?:
+        [LCNPEnv foregroundWindowScene];
+    UIInterfaceOrientation current = scene.interfaceOrientation;
+    if (current != UIInterfaceOrientationUnknown &&
+        (mask & (1 << current)) != 0) {
+        return current;
+    }
+    if ((mask & UIInterfaceOrientationMaskPortrait) != 0) {
+        return UIInterfaceOrientationPortrait;
+    }
+    if ((mask & UIInterfaceOrientationMaskLandscapeRight) != 0) {
+        return UIInterfaceOrientationLandscapeRight;
+    }
+    if ((mask & UIInterfaceOrientationMaskLandscapeLeft) != 0) {
+        return UIInterfaceOrientationLandscapeLeft;
+    }
+    return UIInterfaceOrientationPortraitUpsideDown;
 }
 
 - (void)viewDidLoad {
@@ -2667,6 +2698,7 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
             else [self openModulesPage];
             return;
         }
+        NSInteger previousTab = self.selectedTab;
         // 回桌面/切页必清进应用白雾克隆：launching 可能已被复位，
         // 只看 launching 会漏掉动画打断后残留的全屏玻璃。
         [self clearLaunchVisualsImmediately];
@@ -2680,6 +2712,7 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
                     popToRootViewControllerAnimated:NO];
             }
         }
+        BOOL desktopContentWasVisible = !self.contentView.hidden;
         self.selectedTab = tab;
         [self updateDesktopScrollEnabled];
         BOOL isDesktopPage = tab == 0;
@@ -2724,13 +2757,29 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
             if (updatesPage.parentViewController == self) {
                 updatesPage.view.hidden = YES;
             }
-            [self reloadCustomWallpaper];
-            // 回桌面当下按当前布局重建（设置里选布局时桌面被盖住，
-            // 不能只靠那次重建，回来再建一次保证新布局上屏）。
-            self.needsRebuild = NO;
-            [self rebuildGridAndDock];
-            [self.view setNeedsLayout];
-            [self.view layoutIfNeeded];
+            BOOL alreadyDesktop = previousTab == 0 &&
+                desktopContentWasVisible &&
+                self.pageIconViews.count > 0 &&
+                !self.needsRebuild &&
+                fabs(self.lastLayoutSize.width -
+                     CGRectGetWidth(self.view.bounds)) <= 1.0 &&
+                fabs(self.lastLayoutSize.height -
+                     CGRectGetHeight(self.view.bounds)) <= 1.0 &&
+                self.appliedDockEnabled != nil &&
+                self.appliedDockEnabled.boolValue ==
+                    [LCNPSettings dockEnabled];
+            if (!alreadyDesktop) {
+                [self reloadCustomWallpaper];
+                // 从设置/商店回桌面当下按当前布局重建（设置里
+                // 选布局时桌面被盖住，不能只靠那次重建）。
+                // 客体底下本来就在桌面页且几何未变时跳过：
+                // 首页返回动画前/后各重建一遍是掉帧主因之一，
+                // 应用名单变化由 refreshApps 签名判定后补建。
+                self.needsRebuild = NO;
+                [self rebuildGridAndDock];
+                [self.view setNeedsLayout];
+                [self.view layoutIfNeeded];
+            }
             [self updateDesktopScrollEnabled];
         }
         // 回桌面也算桌面打开：开关刚在设置里打开时，
@@ -4318,6 +4367,7 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
     self.folderOverlayContentView = nil;
     self.folderOverlayBackdropView = nil;
     self.folderOverlayIconView = nil;
+    self.folderBlankTapGesture = nil;
     self.folderTitleField = nil;
     [self updateDesktopScrollEnabled];
     if (animated && !UIAccessibilityIsReduceMotionEnabled()) {
@@ -4465,14 +4515,21 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
     dim.userInteractionEnabled = NO;
     [backdrop addSubview:dim];
     [overlay addSubview:backdrop];
-    UITapGestureRecognizer *backdropTap = [[UITapGestureRecognizer alloc]
-        initWithTarget:self action:@selector(handleFolderBackdropTap:)];
-    [backdrop addGestureRecognizer:backdropTap];
     // 标题、菜单钮与面板同组，从文件夹图标原位展开/收回。
     UIView *content = [[UIView alloc] initWithFrame:overlay.bounds];
     content.autoresizingMask = UIViewAutoresizingFlexibleWidth |
                                UIViewAutoresizingFlexibleHeight;
     [overlay addSubview:content];
+    // content 是全屏透明层，盖在 backdrop 上；关闭手势若只挂
+    // backdrop，面板外空白会被 content 截获、永远点不到 backdrop。
+    // 手势改挂 content，delegate 只放行面板外空白与面板内非图标
+    // 空白，成员图标、标题输入框、三点菜单钮一律不接收。
+    UITapGestureRecognizer *blankTap = [[UITapGestureRecognizer alloc]
+        initWithTarget:self action:@selector(handleFolderBackdropTap:)];
+    blankTap.delegate = self;
+    blankTap.cancelsTouchesInView = NO;
+    [content addGestureRecognizer:blankTap];
+    self.folderBlankTapGesture = blankTap;
 
     CGFloat width = CGRectGetWidth(self.view.bounds);
     CGFloat height = CGRectGetHeight(self.view.bounds);
@@ -4587,6 +4644,7 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
     panelShadow.userInteractionEnabled = NO;
     [content addSubview:panelShadow];
     UIVisualEffectView *panel = LCNPCreateFolderLiquidGlassView(40.0);
+    panel.tag = 7002; // 空白关闭手势靠它认面板内非图标空白
     panel.frame = CGRectMake(panelX, panelY, panelWidth, panelHeight);
     [content addSubview:panel];
 
@@ -5627,6 +5685,30 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
        shouldReceiveTouch:(UITouch *)touch {
+    if (gestureRecognizer == self.folderBlankTapGesture) {
+        if (self.folderOverlayView == nil ||
+            self.folderOverlayContentView == nil) {
+            return NO;
+        }
+        // 面板外空白命中全屏 content 本身；面板内空白命中面板/
+        // 分页 scroll（tag 7002/7001）或其玻璃子层。成员图标与
+        // 控件（标题输入框、三点菜单钮）在祖先链上先被认出并
+        // 挡掉，保证点应用打开、长按菜单、改名都不受影响；
+        // 分页滑动时 tap 自然失败，不抢 scroll 的 pan。
+        BOOL inPanelBlank = NO;
+        UIView *view = touch.view;
+        while (view != nil && view != self.folderOverlayContentView) {
+            if ([view isKindOfClass:[LCNPAppIconView class]] ||
+                [view isKindOfClass:[UIControl class]]) {
+                return NO;
+            }
+            if (view.tag == 7001 || view.tag == 7002) {
+                inPanelBlank = YES;
+            }
+            view = view.superview;
+        }
+        return touch.view == self.folderOverlayContentView || inPanelBlank;
+    }
     // 搜索层淡出被打断时 hidden 可能残留 NO（alpha 已 0、触摸已断）：
     // 自愈成真隐藏，否则空白长按被永久挡掉、长按桌面不抖动。
     if (!self.searchOverlayView.hidden &&
@@ -8955,7 +9037,7 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
 
 #pragma mark - 逃生口浮动按钮
 
-@interface LCNPEscapeViewController : UIViewController
+@interface LCNPEscapeViewController : LCNPSceneRootViewController
 @property (nonatomic, copy) void (^onTap)(void);
 @end
 
@@ -9087,6 +9169,7 @@ typedef NS_ENUM(NSInteger, LCNPDesktopMode) {
 @property (nonatomic, assign) BOOL observingActive;
 @property (nonatomic, assign) BOOL scanning;
 @property (nonatomic, assign) BOOL pendingRefresh;
+@property (nonatomic, copy) NSString *lastRefreshSignature;
 /// 单击回首页/设置/逃生回桌面后锁定：轮询即使误判客体仍可见，
 /// 也不能藏掉插件桌面露出 LC 原生列表。插件主动进应用/回原生时解除。
 @property (nonatomic, assign) BOOL homeDesktopPinned;
@@ -9263,7 +9346,36 @@ typedef NS_ENUM(NSInteger, LCNPDesktopMode) {
                     // 扫描期间刚改的名以最新存档为准重套一遍，
                     // 旧扫描模型落地不能把新名冲回原名。
                     [LCNPEnv applyAppCustomizationsToApps:apps];
-                    [self.desktopViewController applyApps:apps];
+                    NSMutableString *signature =
+                        [NSMutableString string];
+                    for (LCNPAppModel *app in apps) {
+                        [signature appendFormat:
+                            @"%@|%@|%@|%@|%@|%@|%d|%@|%.0f|%@|%@|%.3f;",
+                            app.folderName ?: @"",
+                            app.bundleId ?: @"",
+                            app.originalBundleId ?: @"",
+                            app.versionString ?: @"",
+                            app.buildVersion ?: @"",
+                            app.displayName ?: @"",
+                            app.isHidden ? 1 : 0,
+                            app.dataUUID ?: @"",
+                            app.installationDate.timeIntervalSince1970,
+                            app.customDisplayName ?: @"",
+                            app.customIconPath ?: @"",
+                            app.customIconVersion];
+                    }
+                    if (self.lastRefreshSignature != nil &&
+                        [self.lastRefreshSignature
+                            isEqualToString:signature] &&
+                        self.desktopViewController.allApps.count > 0) {
+                        // 名单/版本/隐藏/自定义未变：不 applyApps
+                        // 整桌面重建。回桌面完成后的重扫常只因
+                        // lastLaunched 变化，旧路会在动画尾部再
+                        // 重排一遍图标/光泽/玻璃，表现为轻微掉帧。
+                    } else {
+                        self.lastRefreshSignature = [signature copy];
+                        [self.desktopViewController applyApps:apps];
+                    }
                 } @catch (NSException *exception) {
                     // 刷新失败保持旧列表。
                 }
@@ -9382,6 +9494,9 @@ typedef NS_ENUM(NSInteger, LCNPDesktopMode) {
     self.desktopWindow.windowLevel = UIWindowLevelNormal + 1.0;
     [self.desktopWindow makeKeyAndVisible];
     [self.desktopViewController selectTab:tab];
+    // 回桌面/设置动画已完成才恢复桌面方向：iPhone 竖屏、
+    // iPad 全方向。克隆收回中途不旋转，免几何错位加重掉帧。
+    [LCNPEnv requestDesktopInterfaceOrientations];
     [self.desktopViewController maybePresentVersionNoticeIfNeeded];
     [self refreshApps];
 }
@@ -9577,6 +9692,8 @@ typedef NS_ENUM(NSInteger, LCNPDesktopMode) {
                     self.mode = LCNPDesktopModeAutoHiddenByGuest;
                     self.desktopWindow.alpha = 1.0;
                     self.desktopWindow.hidden = YES;
+                    [[LCNPGuestManager sharedManager]
+                        applyOrientationForVisibleGuest];
                 }]) {
                 return;
             }
@@ -9586,8 +9703,10 @@ typedef NS_ENUM(NSInteger, LCNPDesktopMode) {
             if (self.mode == LCNPDesktopModeVisible) {
                 self.mode = LCNPDesktopModeAutoHiddenByGuest;
                 self.desktopWindow.hidden = YES;
+                [[LCNPGuestManager sharedManager]
+                    applyOrientationForVisibleGuest];
             }
-            // UnderGuest 是上滑过程中主动露出的，不藏。
+            // UnderGuest 是上滑过程中主动露出的，不藏、不旋转。
         } else {
             if (self.mode == LCNPDesktopModeAutoHiddenByGuest ||
                 self.mode == LCNPDesktopModeUnderGuest ||
@@ -9599,6 +9718,9 @@ typedef NS_ENUM(NSInteger, LCNPDesktopMode) {
                 // 桌面已露着但克隆残留（快速回桌面抢在轮询前）：
                 // 不走 show 路径也要当场清白雾。
                 [self clearLaunchVisuals];
+                if (!self.desktopViewController.launching) {
+                    [LCNPEnv requestDesktopInterfaceOrientations];
+                }
             }
         }
     });
@@ -9647,6 +9769,7 @@ typedef NS_ENUM(NSInteger, LCNPDesktopMode) {
         [self.desktopWindow makeKeyAndVisible];
     }
     [self consumePendingTabIfNeeded];
+    [LCNPEnv requestDesktopInterfaceOrientations];
     [self.desktopViewController maybePresentVersionNoticeIfNeeded];
     [self refreshApps];
 }
@@ -9675,6 +9798,7 @@ typedef NS_ENUM(NSInteger, LCNPDesktopMode) {
     } @catch (NSException *exception) {
     }
     self.desktopWindow.hidden = YES;
+    [LCNPEnv releaseInterfaceOrientationRestriction];
     [self showEscapeWindow];
     [self activateNativeWindow];
 }
@@ -9746,6 +9870,7 @@ typedef NS_ENUM(NSInteger, LCNPDesktopMode) {
     if (self.desktopWindow != nil) {
         [self.desktopWindow makeKeyAndVisible];
     }
+    [LCNPEnv requestDesktopInterfaceOrientations];
     [self.desktopViewController maybePresentVersionNoticeIfNeeded];
     [self refreshApps];
 }
