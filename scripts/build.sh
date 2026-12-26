@@ -53,6 +53,7 @@ build() {
     -framework QuartzCore \
     -framework UniformTypeIdentifiers \
     -framework LocalAuthentication \
+    -framework Security \
     -framework AVFoundation \
     -framework AVKit \
     -framework ImageIO \
