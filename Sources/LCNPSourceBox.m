@@ -1383,6 +1383,10 @@ static NSURL *LCNPSBRewriteIPABundleID(NSURL *fileURL,
 // 编译器按 id 猜返回值）。
 - (BOOL)jobIsClearableFinished:(NSDictionary *)job;
 - (void)publishSnapshot;
+- (void)suppressBlueDotsForFailedJobs;
+- (void)schedulePumpAfter:(NSTimeInterval)delay;
+- (BOOL)scheduleAutoRetryForJob:(NSMutableDictionary *)job
+                          reason:(NSString *)reason;
 - (long long)downloadedBytesOnDiskForJob:(NSDictionary *)job;
 - (BOOL)jobIsLiveActive:(NSDictionary *)job;
 - (void)finishJobIfComplete:(NSMutableDictionary *)job;
@@ -1401,6 +1405,12 @@ static const void *LCNPSBEngineQueueKey = &LCNPSBEngineQueueKey;
     NSMutableDictionary<NSString *, NSFileHandle *> *_segmentHandles;
     NSMutableDictionary<NSString *, NSNumber *> *_hostCooldownUntil;
     NSMutableDictionary<NSString *, NSNumber *> *_hostConcurrencyLimit;
+    // 自适应加路的进程内测速状态（不落盘）：每任务当前路数
+    // 起算时间、速度 EMA、升路前基线、升路后是否已评估收益。
+    NSMutableDictionary<NSString *, NSMutableDictionary *> *_adaptiveState;
+    // 已登记蓝点失败抑制的任务键（jobID|版本），saveJobs
+    // 扫描失败任务时去重，不每轮落盘都重写抑制表。
+    NSMutableSet<NSString *> *_blueDotSuppressedJobs;
     dispatch_queue_t _queue;
     // 合并/查包专用串行队列：整包合并+解压查包是秒级文件活，
     // 不再占引擎队列堵分段写块、状态查询与用户动作。
@@ -1435,6 +1445,8 @@ static const void *LCNPSBEngineQueueKey = &LCNPSBEngineQueueKey;
         _segmentHandles = [NSMutableDictionary dictionary];
         _hostCooldownUntil = [NSMutableDictionary dictionary];
         _hostConcurrencyLimit = [NSMutableDictionary dictionary];
+        _adaptiveState = [NSMutableDictionary dictionary];
+        _blueDotSuppressedJobs = [NSMutableSet set];
         _queue = dispatch_queue_create("LCNPSourceBox.download", DISPATCH_QUEUE_SERIAL);
         dispatch_queue_set_specific(_queue, LCNPSBEngineQueueKey,
                                     (void *)LCNPSBEngineQueueKey, NULL);
@@ -1445,7 +1457,10 @@ static const void *LCNPSBEngineQueueKey = &LCNPSBEngineQueueKey;
         _backgroundTask = UIBackgroundTaskInvalid;
         NSURLSessionConfiguration *configuration =
             [NSURLSessionConfiguration defaultSessionConfiguration];
-        configuration.HTTPMaximumConnectionsPerHost = 8;
+        // 同主机最多 2 个任务、每任务自适应最高 8 路，连接上限
+        // 按 2×8 给足；起步仍是每任务 4 路，升路有收益判断与
+        // 429 减半/同主机冷却兜底，不是一上来开满。
+        configuration.HTTPMaximumConnectionsPerHost = 16;
         configuration.timeoutIntervalForRequest = 30.0;
         configuration.timeoutIntervalForResource = 24 * 60 * 60;
         configuration.allowsCellularAccess = YES;
@@ -1585,6 +1600,24 @@ static const void *LCNPSBEngineQueueKey = &LCNPSBEngineQueueKey;
                 // 退避时间是进程内状态，重启后不该继续挡着排队任务。
                 [job removeObjectForKey:@"retryNotBefore"];
                 [job removeObjectForKey:@"segmentRetryNotBefore"];
+                // 整任务自动重试的等待要跨重启恢复：queued 且
+                // autoRetryNotBefore 还在的，到点自动续传只补
+                // 缺口；已过期的立刻排队（轮数已落盘，不无限
+                // 循环）。暂停/失败/完成的不复活，清掉等待标记。
+                if ([job[@"state"] isEqualToString:@"queued"] &&
+                    [job[@"autoRetryNotBefore"] doubleValue] > 0) {
+                    NSTimeInterval now =
+                        [NSDate date].timeIntervalSince1970;
+                    NSTimeInterval until =
+                        [job[@"autoRetryNotBefore"] doubleValue];
+                    // 系统时钟被改到远未来时钳住等待，不让任务
+                    // 假死等几天；最长再等一轮上限 120 秒。
+                    if (until > now + 120.0) until = now + 120.0;
+                    job[@"autoRetryNotBefore"] = @(until);
+                    job[@"retryNotBefore"] = @(until);
+                } else {
+                    [job removeObjectForKey:@"autoRetryNotBefore"];
+                }
                 // 合并期暂存动作同理：重启后任务已转 paused，
                 // 旧标记不能在下次合并完突然删任务。
                 [job removeObjectForKey:@"pauseAfterMerge"];
@@ -1595,6 +1628,60 @@ static const void *LCNPSBEngineQueueKey = &LCNPSBEngineQueueKey;
         }
     } @catch (NSException *exception) {
     }
+    // 存量失败/待重试任务先登记蓝点抑制，重启后首次桌面
+    // 对账不把失败更新误亮成已更新未打开。
+    [self suppressBlueDotsForFailedJobs];
+    // 重启恢复待自动重试：未来到点的排定时泵，已过期的
+    // 立刻泵（pumpQueue 自带 retryNotBefore 门控与并发口径）。
+    NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+    NSTimeInterval earliestWake = 0;
+    for (NSDictionary *job in _jobs) {
+        if (![job[@"state"] isEqualToString:@"queued"]) continue;
+        NSTimeInterval until = [job[@"autoRetryNotBefore"] doubleValue];
+        if (until <= 0) continue;
+        if (earliestWake == 0 || until < earliestWake) {
+            earliestWake = until;
+        }
+    }
+    if (earliestWake > now) {
+        [self schedulePumpAfter:earliestWake - now + 0.05];
+    } else if (earliestWake > 0) {
+        [self pumpQueue];
+    }
+}
+
+// 失败/待重试任务登记蓝点抑制：saveJobs 是下载失败与派发
+// 失败共同落盘口，loadJobs 恢复存量失败任务时也扫一遍，
+// 免得重启后首次对账先亮点。更新没成功不亮蓝点，哪怕宿主
+// 已把新版落盘一半/装成第二份，对账也不误记。暂停
+// （paused/pausedDispatch）不是失败，不登记；同版本重试
+// 真装成功时 RecordInstalledUpdate 自动解除。
+- (void)suppressBlueDotsForFailedJobs {
+    for (NSDictionary *job in _jobs) {
+        // 自动重试等待中（queued+autoRetryNotBefore）也算
+        // 没装成功：期间不亮蓝点，真装成功才由
+        // RecordInstalledUpdate 解除抑制照常亮。
+        BOOL failed = [job[@"state"] isEqualToString:@"failed"] ||
+            [job[@"dispatchState"] isEqualToString:@"failed"] ||
+            ([job[@"state"] isEqualToString:@"queued"] &&
+             [job[@"autoRetryNotBefore"] doubleValue] > 0);
+        if (!failed) continue;
+        NSString *version = LCNPSBString(job[@"version"]) ?: @"";
+        NSString *bundleId =
+            LCNPSBString(job[@"targetBundleIdentifier"]) ?:
+            LCNPSBString(job[@"realBundleIdentifier"]) ?:
+            LCNPSBString(job[@"bundleIdentifier"]) ?: @"";
+        NSString *name = LCNPSBString(job[@"appName"]) ?: @"";
+        if (version.length == 0 ||
+            (bundleId.length == 0 && name.length == 0)) continue;
+        NSString *suppressKey = [NSString stringWithFormat:@"%@|%@",
+            job[@"id"] ?: @"", version];
+        if ([_blueDotSuppressedJobs containsObject:suppressKey]) continue;
+        [_blueDotSuppressedJobs addObject:suppressKey];
+        LCNPSuppressBlueDotForFailedUpdate(bundleId,
+            LCNPSBString(job[@"targetFolderName"]) ?: @"",
+            version, name);
+    }
 }
 
 - (void)saveJobs {
@@ -1602,6 +1689,7 @@ static const void *LCNPSBEngineQueueKey = &LCNPSBEngineQueueKey;
         dispatch_sync(_queue, ^{ [self saveJobs]; });
         return;
     }
+    [self suppressBlueDotsForFailedJobs];
     @try {
         NSMutableArray *plain = [NSMutableArray array];
         for (NSDictionary *job in _jobs) {
@@ -1654,12 +1742,15 @@ static const void *LCNPSBEngineQueueKey = &LCNPSBEngineQueueKey;
     return url.host.lowercaseString ?: @"";
 }
 
-// 每任务默认 4 路；被限流后逐级减半到 1 路单流兜底，
-// 降下来的路数记在任务上，续传也保持低并发，不再一上来冲服务器。
+// 每任务默认 4 路起步；自适应测速有收益时逐步升到 6/8 路
+// （见 maybeAdaptConcurrencyForJob），被限流后逐级减半到
+// 1 路单流兜底。降下来的路数记在任务上，续传也保持低并发，
+// 不再一上来冲服务器；升上去的路数在每次重新开下时回到
+// 4 路重新测（见 beginSegmentsForJob），网络变了不硬冲。
 - (NSInteger)segmentConcurrencyForJob:(NSDictionary *)job {
     NSInteger value = [job[@"segmentConcurrency"] integerValue];
     if (value <= 0) value = 4;
-    value = MIN(4, MAX(1, value));
+    value = MIN(8, MAX(1, value));
     // 同主机刚被限流降过路数，新任务也按降下来的路数开，
     // 不让每个新任务都重新冲一遍 429（进程内记忆，重启恢复默认）。
     NSInteger hostLimit = [_hostConcurrencyLimit[[self hostForJob:job]] integerValue];
@@ -1707,8 +1798,66 @@ static const void *LCNPSBEngineQueueKey = &LCNPSBEngineQueueKey;
     });
 }
 
+// 整任务自动重试：单段重试/429 退避/换镜像都耗尽后，下载
+// 类可恢复失败（网络中断、超时、连接截断、镜像都失败、
+// 429 连续限流）再自动排最多 3 轮，间隔 30/60/120 秒递增
+// 退避，断点续传只补缺口；轮数耗尽返回 NO，调用方标
+// failed 停在「重试」等手动。安装类安全错误（装成第二份、
+// 包名不一致、解析/改包失败、等 LC 确认超时）不走这里，
+// 仍手动重试防装出两份。等待时间落盘 autoRetryNotBefore，
+// 重启恢复到点自动续；用户暂停/取消清标记不复活（见
+// pauseJob/cancelJob），手动重试计数清零（见 resumeJob）。
+// 429 降路记忆与 segmentRateLimited 不动：限流任务自动
+// 重试仍按降下来的低路数开，不复升冲服务器。
+- (BOOL)scheduleAutoRetryForJob:(NSMutableDictionary *)job
+                          reason:(NSString *)reason {
+    if (job == nil) return NO;
+    if ([_mergingJobIDs containsObject:job[@"id"] ?: @""]) return NO;
+    NSString *state = job[@"state"];
+    if ([state isEqualToString:@"paused"] ||
+        [state isEqualToString:@"completed"]) return NO;
+    NSInteger round = [job[@"autoRetryCount"] integerValue] + 1;
+    if (round > 3) {
+        [job removeObjectForKey:@"autoRetryNotBefore"];
+        return NO;
+    }
+    NSTimeInterval delay = MIN(120.0, 30.0 * pow(2.0, round - 1)) +
+        (NSTimeInterval)arc4random_uniform(1000) / 1000.0;
+    NSTimeInterval until = [NSDate date].timeIntervalSince1970 + delay;
+    NSString *jobID = job[@"id"];
+    [self bumpGenerationForJob:job];
+    for (NSURLSessionDataTask *task in _tasks[jobID] ?: @[]) [task cancel];
+    [_tasks removeObjectForKey:jobID];
+    [self closeSegmentHandlesForJobID:jobID];
+    [_adaptiveState removeObjectForKey:jobID ?: @""];
+    // 新一轮从原地址重新探活、镜像候选重新轮：签名直链
+    // 过期/镜像当时挂了，过几十秒可能已恢复；探活核总
+    // 大小/ETag，已下分段保留只补缺口，文件换版才清段。
+    job[@"retryCount"] = @0;
+    [job removeObjectForKey:@"mirrorIndex"];
+    [job removeObjectForKey:@"mirrorURLString"];
+    [job removeObjectForKey:@"finalURLString"];
+    [job removeObjectForKey:@"finalURLFallbackUsed"];
+    [job removeObjectForKey:@"segmentRetryNotBefore"];
+    job[@"needsProbe"] = @YES;
+    job[@"autoRetryCount"] = @(round);
+    job[@"autoRetryNotBefore"] = @(until);
+    job[@"retryNotBefore"] = @(until);
+    job[@"state"] = @"queued";
+    job[@"stateChangedAt"] = @([NSDate date].timeIntervalSince1970);
+    job[@"errorMessage"] = [NSString stringWithFormat:
+        @"%@，%ld 秒后自动重试（第 %ld/3 轮，已下进度保留）",
+        reason.length > 0 ? reason : @"下载失败",
+        (long)ceil(delay), (long)round];
+    [self saveJobs];
+    LCNPSBPostChanged();
+    [self schedulePumpAfter:delay + 0.05];
+    [self pumpQueue];
+    return YES;
+}
+
 // HTTP 429：不是下载坏了，是服务器嫌连接太密。停掉本任务全部连接、
-// 并发减半（4→2→1 单路兜底）、按 Retry-After 或指数退避等一会再续传，
+// 并发减半（8→4→2→1 单路兜底）、按 Retry-After 或指数退避等一会再续传，
 // 同一主机其他任务也一起冷却，避免刚降下来又被别的任务冲限流。
 // 已下分段全保留，退避结束只补缺口。连续限流 6 次才标失败等手动重试。
 - (void)handleRateLimitForJob:(NSMutableDictionary *)job
@@ -1725,6 +1874,10 @@ static const void *LCNPSBEngineQueueKey = &LCNPSBEngineQueueKey;
     job[@"rateLimitCount"] = @(count);
     NSInteger concurrency = MAX(1, [self segmentConcurrencyForJob:job] / 2);
     job[@"segmentConcurrency"] = @(concurrency);
+    // 吃过 429 的任务本轮不再自适应升路（手动重试也保持降
+    // 下来的路数，见 resumeJob 注释口径），防反复冲限流。
+    job[@"segmentRateLimited"] = @YES;
+    [_adaptiveState removeObjectForKey:job[@"id"] ?: @""];
     [self bumpGenerationForJob:job];
     for (NSURLSessionDataTask *task in _tasks[job[@"id"]] ?: @[]) [task cancel];
     [_tasks removeObjectForKey:job[@"id"]];
@@ -1733,6 +1886,10 @@ static const void *LCNPSBEngineQueueKey = &LCNPSBEngineQueueKey;
     NSInteger totalRetries = [job[@"totalRetryCount"] integerValue] + 1;
     job[@"totalRetryCount"] = @(totalRetries);
     if (count > 6 || totalRetries > 30) {
+        // 连续限流先走整任务自动重试（间隔拉长到 30 秒级、
+        // 路数已降到最低且不复升），3 轮还限流才停手动。
+        if ([self scheduleAutoRetryForJob:job
+            reason:@"下载失败（服务器限流 HTTP 429）"]) return;
         job[@"state"] = @"failed";
         job[@"stateChangedAt"] = @([NSDate date].timeIntervalSince1970);
         [job removeObjectForKey:@"retryNotBefore"];
@@ -2063,8 +2220,8 @@ static const void *LCNPSBEngineQueueKey = &LCNPSBEngineQueueKey;
     }
     [self reviveZombieJobs];
     // 多线程下载：最多 3 个任务并行（不同主机时提速），
-    // 每任务默认 4 路分段连接；同主机最多 2 个任务并行，
-    // 与旧版同主机连接数（2×4）一致，不额外冲限流。
+    // 每任务 4 路分段连接起步、自适应最高 8 路；同主机最多
+    // 2 个任务并行（App 并发口径不变，升路只加分段连接）。
     // 被服务器限流（429）后同主机冷却+分段逐级降到 1 路，
     // 退避保留。用户刚点的安装优先；退避中/同主机冷却中
     // 的任务先跳过，到点自动再泵，不占并发位。
@@ -2104,7 +2261,9 @@ static const void *LCNPSBEngineQueueKey = &LCNPSBEngineQueueKey;
         }
         if (next == nil) break;
         [next removeObjectForKey:@"retryNotBefore"];
-        if ([[next[@"errorMessage"] description] hasPrefix:@"服务器限流"]) {
+        [next removeObjectForKey:@"autoRetryNotBefore"];
+        if ([[next[@"errorMessage"] description] hasPrefix:@"服务器限流"] ||
+            [[next[@"errorMessage"] description] containsString:@"自动重试"]) {
             [next removeObjectForKey:@"errorMessage"];
         }
         [self startJob:next];
@@ -2303,6 +2462,7 @@ static const void *LCNPSBEngineQueueKey = &LCNPSBEngineQueueKey;
         NSString *reason = [self downloadFailureReasonForError:error
                                                         status:status];
         if ([self tryNextMirrorForJob:target reason:reason]) return;
+        if ([self scheduleAutoRetryForJob:target reason:reason]) return;
         target[@"state"] = @"failed";
         target[@"errorMessage"] = [NSString stringWithFormat:
             @"%@。已下进度保留，点重试可断点续传；仍失败可开魔法或换网络再试",
@@ -2362,10 +2522,12 @@ static const void *LCNPSBEngineQueueKey = &LCNPSBEngineQueueKey;
     if (total <= 0 || !acceptsRanges) {
         [segments addObject:@{@"start": @0, @"end": @-1}];
     } else {
-        // 约 4MB 一段、最多拆 4 段；同时开几路由 segmentConcurrency
-        // 控制（默认 4，限流后降到 2/1，未开的分段排队等空位）。
+        // 约 4MB 一段、最多拆 8 段（≤16MB 仍 ≤4 段，小文件
+        // 不无谓多开）；同时开几路由 segmentConcurrency 控制
+        // （4 路起步，自适应有收益升 6/8，限流后降到 2/1，
+        // 未开的分段排队等空位，慢段尾巴靠抢活再拆）。
         long long segmentSize = 4LL * 1024 * 1024;
-        NSInteger count = (NSInteger)MIN(4, MAX(1, (total + segmentSize - 1) / segmentSize));
+        NSInteger count = (NSInteger)MIN(8, MAX(1, (total + segmentSize - 1) / segmentSize));
         long long each = (total + count - 1) / count;
         for (NSInteger i = 0; i < count; i++) {
             long long start = i * each;
@@ -2405,6 +2567,13 @@ static const void *LCNPSBEngineQueueKey = &LCNPSBEngineQueueKey;
     }
     job[@"state"] = @"downloading";
     job[@"stateChangedAt"] = @([NSDate date].timeIntervalSince1970);
+    // 升上去的路数只在本轮下载内有效：重新开下（暂停续传/
+    // 重启恢复/手动重试）回到 4 路重新测速升路；限流降下来
+    // 的低路数（<4）原样保留，不冲服务器。
+    if ([job[@"segmentConcurrency"] integerValue] > 4) {
+        job[@"segmentConcurrency"] = @4;
+    }
+    [_adaptiveState removeObjectForKey:jobID ?: @""];
     if (_tasks[jobID] == nil) _tasks[jobID] = [NSMutableArray array];
     _speedSamples[jobID] = [@{@"bytes": @([self downloadedBytesForJob:job]),
                                 @"time": @([NSDate date].timeIntervalSince1970),
@@ -2414,8 +2583,157 @@ static const void *LCNPSBEngineQueueKey = &LCNPSBEngineQueueKey;
     [self scheduleSegmentsForJob:job];
 }
 
-// 按当前并发上限开分段：默认 4 路，限流降到 2/1 路时其余分段
-// 排队等空位，一段完成再补下一段；1 路就是严格单流兜底。
+// 自适应加路（引擎队列，didReceiveData 测速采样时调）：
+// 4 路起步，槽位全满、无 429、剩余量与剩余时间都够大时，
+// 在当前路数稳定测速约 4 秒后试升一档（4→6→8）；升路后
+// 再测约 4 秒，吞吐没涨够 15% 就不再升（源/节点已到顶，
+// 多开连接只添限流风险）。吃过 429 的任务（segmentRateLimited）
+// 与同主机已被限流降路的任务永不升路；单流/小文件/快下完
+// 不升。升路只是放开排队分段，App 并发口径不变。
+- (void)maybeAdaptConcurrencyForJob:(NSMutableDictionary *)job
+                                now:(NSTimeInterval)now
+                              bytes:(long long)bytes
+                              speed:(double)speed {
+    if (job == nil || ![job[@"state"] isEqualToString:@"downloading"]) return;
+    if (!LCNPSBBool(job[@"acceptsRanges"], NO)) return;
+    if (LCNPSBBool(job[@"segmentRateLimited"], NO)) return;
+    NSInteger limit = [self segmentConcurrencyForJob:job];
+    if (limit < 4 || limit >= 8) return;
+    NSArray *segments = job[@"segments"];
+    if (![segments isKindOfClass:[NSArray class]] ||
+        (NSInteger)segments.count <= limit) return;
+    long long total = [job[@"totalBytes"] longLongValue];
+    if (total < 16LL * 1024 * 1024) return;
+    long long remaining = total - bytes;
+    if (remaining < 8LL * 1024 * 1024) return;
+    if (speed <= 0 || (double)remaining / speed < 12.0) return;
+    // 槽位没满说明瓶颈不在路数（排队段还没开/在退避），不升。
+    if ((NSInteger)[_tasks[job[@"id"]] count] < limit) return;
+    NSInteger hostLimit = [_hostConcurrencyLimit[[self hostForJob:job]] integerValue];
+    if (hostLimit > 0 && hostLimit <= limit) return;
+    NSString *jobID = job[@"id"] ?: @"";
+    NSMutableDictionary *state = _adaptiveState[jobID];
+    if (state == nil) {
+        state = [@{@"since": @(now), @"ema": @(speed),
+                   @"baseline": @0, @"evaluated": @YES,
+                   @"noGain": @NO, @"lastSeen": @(now)} mutableCopy];
+        _adaptiveState[jobID] = state;
+        return;
+    }
+    // 采样断档（暂停/退避/条件曾不满足）后旧基线作废，
+    // 重新稳定测速约 4 秒再判，不拿旧速度误升路。
+    if (now - [state[@"lastSeen"] doubleValue] > 3.0) {
+        state[@"since"] = @(now);
+        state[@"ema"] = @(speed);
+        state[@"baseline"] = @0;
+        state[@"evaluated"] = @YES;
+    }
+    state[@"lastSeen"] = @(now);
+    double ema = [state[@"ema"] doubleValue];
+    ema = ema > 0 ? ema * 0.5 + speed * 0.5 : speed;
+    state[@"ema"] = @(ema);
+    if (now - [state[@"since"] doubleValue] < 4.0) return;
+    double baseline = [state[@"baseline"] doubleValue];
+    if (baseline > 0 && !LCNPSBBool(state[@"evaluated"], NO)) {
+        state[@"evaluated"] = @YES;
+        if (ema < baseline * 1.15) {
+            // 上次升路没换来吞吐：到顶了，停在当前路数。
+            state[@"noGain"] = @YES;
+            return;
+        }
+    }
+    if (LCNPSBBool(state[@"noGain"], NO)) return;
+    NSInteger next = limit < 6 ? 6 : 8;
+    state[@"baseline"] = @(ema);
+    state[@"since"] = @(now);
+    state[@"evaluated"] = @NO;
+    job[@"segmentConcurrency"] = @(next);
+    [self saveJobs];
+    [self scheduleSegmentsForJob:job];
+}
+
+// 慢段抢活（引擎队列）：有空连接位、却没有排队分段可开时，
+// 把剩余量最大的在下分段从中间拆开，空位接管后半段，尾巴
+// 不再被一段慢连接拖住。拆分只动未下部分：原段文件已写
+// 前缀原样保留、段尾收到拆分点，新段从拆分点下到原段尾；
+// 两段范围不重叠不缺口，合并按段起排序拼（见 performMerge）。
+// 原连接取消并以 epoch 区分，迟到数据/完成回调丢弃防串写。
+// 门槛：整包 ≥16MB、被拆段剩余 ≥4MB、总段数 <16，防小文件
+// 与无限碎片化；连接总数仍受当前路数上限管，不额外冲源。
+- (BOOL)stealSlowSegmentForJob:(NSMutableDictionary *)job
+                         limit:(NSInteger)limit {
+    if (job == nil || ![job[@"state"] isEqualToString:@"downloading"]) return NO;
+    if (!LCNPSBBool(job[@"acceptsRanges"], NO)) return NO;
+    long long total = [job[@"totalBytes"] longLongValue];
+    if (total < 16LL * 1024 * 1024) return NO;
+    NSArray *segments = job[@"segments"];
+    if (![segments isKindOfClass:[NSArray class]] ||
+        segments.count == 0 || segments.count >= 16) return NO;
+    NSString *jobID = job[@"id"];
+    NSMutableArray<NSURLSessionDataTask *> *tasks = _tasks[jobID];
+    if (tasks.count == 0 || (NSInteger)tasks.count >= limit) return NO;
+    NSMutableSet<NSNumber *> *activeIndexes = [NSMutableSet set];
+    for (NSURLSessionDataTask *task in tasks) {
+        NSArray<NSString *> *parts =
+            [task.taskDescription componentsSeparatedByString:@"|"];
+        if (parts.count >= 2) [activeIndexes addObject:@(parts[1].integerValue)];
+    }
+    NSURL *directory = [self jobDirectory:jobID];
+    NSInteger bestIndex = -1;
+    long long bestRemaining = 0;
+    long long bestWritten = 0;
+    for (NSUInteger i = 0; i < segments.count; i++) {
+        if ([self segmentCompleteForJob:job index:i]) continue;
+        // 还有排队段没开就先开排队段，不拆在下的。
+        if (![activeIndexes containsObject:@(i)]) return NO;
+        NSDictionary *segment = segments[i];
+        long long start = [segment[@"start"] longLongValue];
+        long long end = [segment[@"end"] longLongValue];
+        if (end < start) return NO;
+        NSURL *file = [directory URLByAppendingPathComponent:
+            [NSString stringWithFormat:@"seg-%lu.part", (unsigned long)i]];
+        long long written = [self fileSizeAtURL:file];
+        long long remaining = end - (start + written) + 1;
+        if (remaining > bestRemaining) {
+            bestRemaining = remaining;
+            bestIndex = (NSInteger)i;
+            bestWritten = written;
+        }
+    }
+    if (bestIndex < 0 || bestRemaining < 4LL * 1024 * 1024) return NO;
+    NSDictionary *segment = segments[bestIndex];
+    long long start = [segment[@"start"] longLongValue];
+    long long end = [segment[@"end"] longLongValue];
+    long long splitPoint = start + bestWritten + bestRemaining / 2;
+    if (splitPoint <= start + bestWritten || splitPoint > end) return NO;
+    // 先摘掉并取消原连接、关写句柄，再改段表落盘；旧连接
+    // 迟到回调靠 epoch 不符被丢弃，不会写进新段范围。
+    for (NSURLSessionDataTask *task in [tasks copy]) {
+        NSArray<NSString *> *parts =
+            [task.taskDescription componentsSeparatedByString:@"|"];
+        if (parts.count >= 2 && parts[1].integerValue == bestIndex) {
+            [tasks removeObject:task];
+            [task cancel];
+        }
+    }
+    NSString *handleKey =
+        [NSString stringWithFormat:@"%@|%ld", jobID, (long)bestIndex];
+    [_segmentHandles[handleKey] closeFile];
+    [_segmentHandles removeObjectForKey:handleKey];
+    NSMutableArray *updated = [segments mutableCopy];
+    NSMutableDictionary *shrunk = [segment mutableCopy];
+    shrunk[@"end"] = @(splitPoint - 1);
+    shrunk[@"epoch"] = @([segment[@"epoch"] integerValue] + 1);
+    updated[bestIndex] = shrunk;
+    [updated addObject:@{@"start": @(splitPoint), @"end": @(end)}];
+    job[@"segments"] = updated;
+    [self saveJobs];
+    return YES;
+}
+
+// 按当前并发上限开分段：4 路起步、自适应升 6/8，限流降到
+// 2/1 路时其余分段排队等空位，一段完成再补下一段；空位
+// 没段可补时抢活拆最慢段尾巴；1 路就是严格单流兜底。
 - (void)scheduleSegmentsForJob:(NSMutableDictionary *)job {
     if (job == nil || ![job[@"state"] isEqualToString:@"downloading"]) return;
     if ([_mergingJobIDs containsObject:job[@"id"] ?: @""]) return;
@@ -2495,17 +2813,28 @@ static const void *LCNPSBEngineQueueKey = &LCNPSBEngineQueueKey;
             [request setValue:validator forHTTPHeaderField:@"If-Range"];
         }
         NSURLSessionDataTask *task = [_session dataTaskWithRequest:request];
-        // 描述：jobID|分段号|开工已写|generation|段起|段止|段数|总大小。
-        // 响应校验/generation 判定靠它，不必回引擎队列查 job。
+        // 描述：jobID|分段号|开工已写|generation|段起|段止|段数|
+        // 总大小|段 epoch。响应校验/generation 判定靠它，不必回
+        // 引擎队列查 job；epoch 是抢活拆段后区分新旧连接的，
+        // 旧连接迟到的数据/完成回调按 epoch 不符丢弃，防串写。
         task.taskDescription = [NSString stringWithFormat:
-            @"%@|%lu|%lld|%ld|%lld|%lld|%lu|%lld",
+            @"%@|%lu|%lld|%ld|%lld|%lld|%lu|%lld|%ld",
             jobID, (unsigned long)i, written,
             (long)[job[@"generation"] integerValue], start, end,
             (unsigned long)segments.count,
-            [job[@"totalBytes"] longLongValue]];
+            [job[@"totalBytes"] longLongValue],
+            (long)[segment[@"epoch"] integerValue]];
         [tasks addObject:task];
         [activeIndexes addObject:@(i)];
         [task resume];
+    }
+    // 有空位却没排队段可开（在下段占满未完成段）：抢活拆
+    // 剩余最大的慢段尾巴，拆完递归调度把两半都开起来。
+    if (!allComplete && tasks.count > 0 &&
+        (NSInteger)tasks.count < limit &&
+        [self stealSlowSegmentForJob:job limit:limit]) {
+        [self scheduleSegmentsForJob:job];
+        return;
     }
     if (tasks.count == 0) {
         BOOL everyComplete = segments.count > 0;
@@ -2550,7 +2879,12 @@ static const void *LCNPSBEngineQueueKey = &LCNPSBEngineQueueKey;
     [target removeObjectForKey:@"priorityAt"];
     [target removeObjectForKey:@"retryNotBefore"];
     [target removeObjectForKey:@"segmentRetryNotBefore"];
-    if ([[target[@"errorMessage"] description] hasPrefix:@"服务器限流"]) {
+    // 手动暂停取消待自动重试，不许到点自己复活；继续时
+    // resumeJob 重新计数。
+    [target removeObjectForKey:@"autoRetryNotBefore"];
+    [target removeObjectForKey:@"autoRetryCount"];
+    if ([[target[@"errorMessage"] description] hasPrefix:@"服务器限流"] ||
+        [[target[@"errorMessage"] description] containsString:@"自动重试"]) {
         [target removeObjectForKey:@"errorMessage"];
     }
     for (NSURLSessionDataTask *task in _tasks[target[@"id"]] ?: @[]) [task cancel];
@@ -2596,8 +2930,12 @@ static const void *LCNPSBEngineQueueKey = &LCNPSBEngineQueueKey;
         [target removeObjectForKey:@"priorityAt"];
         [target removeObjectForKey:@"retryNotBefore"];
         [target removeObjectForKey:@"segmentRetryNotBefore"];
+        [target removeObjectForKey:@"autoRetryNotBefore"];
+        [target removeObjectForKey:@"autoRetryCount"];
         if ([[target[@"errorMessage"] description]
-                hasPrefix:@"服务器限流"]) {
+                hasPrefix:@"服务器限流"] ||
+            [[target[@"errorMessage"] description]
+                containsString:@"自动重试"]) {
             [target removeObjectForKey:@"errorMessage"];
         }
         for (NSURLSessionDataTask *task in _tasks[jobID] ?: @[]) {
@@ -2624,6 +2962,16 @@ static const void *LCNPSBEngineQueueKey = &LCNPSBEngineQueueKey;
     if (target == nil) return;
     if ([_mergingJobIDs containsObject:target[@"id"] ?: @""]) return;
     target[@"priorityAt"] = @([NSDate date].timeIntervalSince1970);
+    // 用户明确点安装/更新：自动重试等待中的立刻开下，
+    // 不必等退避到点（轮数保留，失败仍按剩余轮数退避）。
+    if ([target[@"autoRetryNotBefore"] doubleValue] > 0) {
+        [target removeObjectForKey:@"autoRetryNotBefore"];
+        [target removeObjectForKey:@"retryNotBefore"];
+        if ([[target[@"errorMessage"] description]
+                containsString:@"自动重试"]) {
+            [target removeObjectForKey:@"errorMessage"];
+        }
+    }
     [self saveJobs];
     LCNPSBPostChanged();
     [self pumpQueue];
@@ -2668,6 +3016,8 @@ static const void *LCNPSBEngineQueueKey = &LCNPSBEngineQueueKey;
     target[@"retryCount"] = @0;
     target[@"rateLimitCount"] = @0;
     target[@"totalRetryCount"] = @0;
+    target[@"autoRetryCount"] = @0;
+    [target removeObjectForKey:@"autoRetryNotBefore"];
     [target removeObjectForKey:@"finalURLFallbackUsed"];
     [target removeObjectForKey:@"mirrorIndex"];
     [target removeObjectForKey:@"mirrorURLString"];
@@ -2849,7 +3199,24 @@ static const void *LCNPSBEngineQueueKey = &LCNPSBEngineQueueKey;
                  @"errorMessage": @"下载文件合并失败"};
     }
     @try {
+        // 按段起排序拼：抢活拆出的后半段追加在段表末尾，
+        // 数组顺序不再等于文件顺序；旧任务段表本就按起排序，
+        // 排序后口径不变。逐段等长与总长校验在上面已做。
+        NSMutableArray<NSNumber *> *order = [NSMutableArray array];
         for (NSUInteger i = 0; i < segments.count; i++) {
+            [order addObject:@(i)];
+        }
+        [order sortUsingComparator:^NSComparisonResult(NSNumber *a, NSNumber *b) {
+            long long startA =
+                [segments[a.unsignedIntegerValue][@"start"] longLongValue];
+            long long startB =
+                [segments[b.unsignedIntegerValue][@"start"] longLongValue];
+            if (startA < startB) return NSOrderedAscending;
+            if (startA > startB) return NSOrderedDescending;
+            return NSOrderedSame;
+        }];
+        for (NSNumber *indexNumber in order) {
+            NSUInteger i = indexNumber.unsignedIntegerValue;
             NSURL *file = [directory URLByAppendingPathComponent:
                 [NSString stringWithFormat:@"seg-%lu.part", (unsigned long)i]];
             NSFileHandle *input = [NSFileHandle fileHandleForReadingFromURL:file error:NULL];
@@ -3005,6 +3372,8 @@ static const void *LCNPSBEngineQueueKey = &LCNPSBEngineQueueKey;
     job[@"state"] = @"completed";
     job[@"finishedAt"] = @([NSDate date].timeIntervalSince1970);
     [job removeObjectForKey:@"errorMessage"];
+    [job removeObjectForKey:@"autoRetryCount"];
+    [job removeObjectForKey:@"autoRetryNotBefore"];
     [_tasks removeObjectForKey:jobID];
     // 合并完成即 100%：合并中点过暂停也不停待安装，
     // 下载已完成直接自动派发静默覆盖原包（pauseAfter
@@ -3115,6 +3484,7 @@ didReceiveResponse:(NSURLResponse *)response
             NSString *reason =
                 [self downloadFailureReasonForError:nil status:status];
             if ([self tryNextMirrorForJob:job reason:reason]) return;
+            if ([self scheduleAutoRetryForJob:job reason:reason]) return;
             [self bumpGenerationForJob:job];
             job[@"state"] = @"failed";
             job[@"errorMessage"] = [NSString stringWithFormat:
@@ -3195,6 +3565,14 @@ didReceiveResponse:(NSURLResponse *)response
         if ([self->_mergingJobIDs containsObject:jobID]) return;
         // generation 不符是暂停/取消/限流前排队的旧数据，丢弃防重复写入。
         if (![self generationMatches:parts job:job]) return;
+        // 抢活拆段前的旧连接数据：epoch 不符丢弃，防写进已
+        // 收缩的段范围与新连接串写同一文件。
+        if (parts.count >= 9) {
+            NSArray *currentSegments = job[@"segments"];
+            if (segmentIndex >= currentSegments.count ||
+                parts[8].integerValue !=
+                    [currentSegments[segmentIndex][@"epoch"] integerValue]) return;
+        }
         NSURL *file = [[self jobDirectory:jobID] URLByAppendingPathComponent:
             [NSString stringWithFormat:@"seg-%lu.part", (unsigned long)segmentIndex]];
         if (![[NSFileManager defaultManager] fileExistsAtPath:file.path]) {
@@ -3253,6 +3631,8 @@ didReceiveResponse:(NSURLResponse *)response
             sample[@"time"] = @(now);
             sample[@"speed"] = @(speed);
             job[@"stateChangedAt"] = @(now);
+            [self maybeAdaptConcurrencyForJob:job now:now
+                                        bytes:bytes speed:speed];
         }
         // 进度快照节流发布：最多约 4 次/秒，不每块全量拷贝；
         // 界面刷新本身也经 notifyChangedSoon 节流到 0.35 秒，
@@ -3293,6 +3673,17 @@ didCompleteWithError:(NSError *)error {
         // 合并已接管：迟到的分段完成回调不再补位/重试，
         // 合并结论统一由 applyMergeResult 落状态。
         if ([self->_mergingJobIDs containsObject:jobID]) return;
+        // 抢活拆段前的旧连接完成回调：epoch 不符直接丢弃，
+        // 不关新连接的写句柄、不重复补位（任务表已在拆段时摘掉）。
+        if (parts.count >= 9) {
+            NSArray *currentSegments = job[@"segments"];
+            if (segmentIndex >= currentSegments.count ||
+                parts[8].integerValue !=
+                    [currentSegments[segmentIndex][@"epoch"] integerValue]) {
+                [self->_tasks[jobID] removeObject:(NSURLSessionDataTask *)task];
+                return;
+            }
+        }
         NSString *handleKey = [NSString stringWithFormat:@"%@|%@", jobID, parts[1]];
         [self->_segmentHandles[handleKey] closeFile];
         [self->_segmentHandles removeObjectForKey:handleKey];
@@ -3327,6 +3718,9 @@ didCompleteWithError:(NSError *)error {
         if (segmentDone || progressed >= 1024 * 1024) {
             job[@"retryCount"] = @0;
             job[@"rateLimitCount"] = @0;
+            // 实质进展说明网络已恢复，整任务自动重试轮数
+            // 一并清零；文件有限，不会靠进展无限循环。
+            job[@"autoRetryCount"] = @0;
             [job removeObjectForKey:@"retryProgressBytes"];
         }
         if (openEnded && !openEndedComplete &&
@@ -3356,6 +3750,7 @@ didCompleteWithError:(NSError *)error {
             NSString *reason =
                 [self downloadFailureReasonForError:error status:0];
             if ([self tryNextMirrorForJob:job reason:reason]) return;
+            if ([self scheduleAutoRetryForJob:job reason:reason]) return;
             [self bumpGenerationForJob:job];
             job[@"state"] = @"failed";
             job[@"errorMessage"] = [NSString stringWithFormat:
@@ -13883,7 +14278,16 @@ static void LCNPSBStyleCard(UIView *card) {
         title = @"已暂停"; color = [UIColor systemGrayColor];
         fraction = stateProgress;
     } else if ([kind isEqualToString:@"queued"]) {
-        title = @"等待中"; color = [UIColor systemGrayColor];
+        // 自动重试退避中标轮次，用户知道在等自动续传、
+        // 不是卡死；点按仍可暂停（暂停清自动重试）。
+        if ([job[@"autoRetryNotBefore"] doubleValue] >
+                [NSDate date].timeIntervalSince1970) {
+            title = [NSString stringWithFormat:@"自动重试 %ld/3",
+                (long)MAX(1, [job[@"autoRetryCount"] integerValue])];
+            color = [UIColor systemOrangeColor];
+        } else {
+            title = @"等待中"; color = [UIColor systemGrayColor];
+        }
         fraction = stateProgress;
     } else if ([kind isEqualToString:@"installing"]) {
         if ([job[@"dispatchState"] isEqualToString:@"pausedDispatch"] ||
@@ -17138,7 +17542,8 @@ moveRowAtIndexPath:(NSIndexPath *)sourceIndexPath
     UIColor *noticeColor = [UIColor systemRedColor];
     if ([state isEqualToString:@"failed"]) {
         notice = LCNPSBString(job[@"errorMessage"]) ?: @"下载失败";
-    } else if ([LCNPSBString(job[@"errorMessage"]) hasPrefix:@"服务器限流"]) {
+    } else if ([LCNPSBString(job[@"errorMessage"]) hasPrefix:@"服务器限流"] ||
+               [LCNPSBString(job[@"errorMessage"]) containsString:@"自动重试"]) {
         notice = job[@"errorMessage"];
         noticeColor = [UIColor systemOrangeColor];
     } else if (compact && active && jobSpeed > 0) {

@@ -281,6 +281,14 @@ void LCNPReconcileInstalledAppsForUpdates(NSArray<LCNPAppModel *> *apps);
 void LCNPRecordInstalledUpdate(LCNPAppModel *_Nullable app,
                                NSString *_Nullable fromVersion,
                                NSString *_Nullable sourceName);
+/// 更新/安装任务失败（待重试）时调用：记下该包名+版本失败
+/// 抑制，清掉同版本未打开记录；之后对账即使发现磁盘上版本
+/// 已变新（宿主装了一半/装成第二份被判失败）也不亮蓝点。
+/// 同版本后来真装成功时 LCNPRecordInstalledUpdate 自动解除。
+void LCNPSuppressBlueDotForFailedUpdate(NSString *_Nullable bundleId,
+                                        NSString *_Nullable folderName,
+                                        NSString *_Nullable version,
+                                        NSString *_Nullable name);
 /// 打开应用后调用：记当前版本为上次打开版本、清蓝点、记录标已打开。
 void LCNPMarkAppOpenedForUpdates(LCNPAppModel *_Nullable app);
 /// 最近更新记录（新到旧）：key/bundleId/folderName/name/fromVersion/

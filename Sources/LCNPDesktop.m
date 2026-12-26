@@ -1358,15 +1358,35 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
             // 文字实高算居中后的首行基线，点心对齐字形
             // 视觉中心（基线 - capHeight/2），两套布局一致。
             CGRect nameFrame = self.nameLabel.frame;
-            CGRect textRect = [self.nameLabel
-                textRectForBounds:self.nameLabel.bounds
-                limitedToNumberOfLines:self.nameLabel.numberOfLines];
+            // 实际绘制尺寸（截断后）：长名单行截断时
+            // sizeThatFits/textRect 给的是未截断宽与两行估算高，
+            // 与 UILabel 真正画出的一行截断字对不上，蓝点就
+            // 偏左偏高（LaunchShield 真机反馈）。改用带截断的
+            // boundingRect 按标题框宽高算实际绘制宽高，短名/
+            // 长名截断/两行名同一口径。
+            CGSize (^drawnTextSize)(CGFloat, CGFloat) =
+                ^CGSize(CGFloat width, CGFloat height) {
+                NSString *text = self.nameLabel.text ?: @"";
+                if (text.length == 0) return CGSizeZero;
+                NSMutableParagraphStyle *style =
+                    [[NSMutableParagraphStyle alloc] init];
+                style.alignment = self.nameLabel.textAlignment;
+                style.lineBreakMode = NSLineBreakByTruncatingTail;
+                CGRect drawn = [text
+                    boundingRectWithSize:CGSizeMake(MAX(1.0, width),
+                                                    MAX(1.0, height))
+                    options:NSStringDrawingUsesLineFragmentOrigin |
+                            NSStringDrawingTruncatesLastVisibleLine
+                    attributes:@{NSFontAttributeName: self.nameLabel.font,
+                                 NSParagraphStyleAttributeName: style}
+                    context:nil];
+                return drawn.size;
+            };
             CGFloat (^dotCenterYForFrame)(CGRect) =
                 ^CGFloat(CGRect frame) {
                 UIFont *font = self.nameLabel.font;
-                CGSize fitted = [self.nameLabel sizeThatFits:
-                    CGSizeMake(MAX(1.0, CGRectGetWidth(frame)),
-                               CGFLOAT_MAX)];
+                CGSize fitted = drawnTextSize(CGRectGetWidth(frame),
+                                              CGRectGetHeight(frame));
                 // 文字实高不取整：ceil 会把居中后的首行基线
                 // 估偏约半点，点心看着就与字形中心错开。
                 CGFloat blockHeight = fitted.height > 0.0
@@ -1383,47 +1403,94 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
             CGFloat dotCenterY = dotCenterYForFrame(nameFrame);
             if (self.cardStyle) {
                 // 左对齐卡片：蓝点占标题原左端，标题右移
-                // 点宽+间距，点右缘紧贴字形左缘。
+                // 点宽+间距，点右缘紧贴字形左缘（左对齐
+                // 字形左端即标题框左端，不再减 textRect
+                // 内边距，截断时该值与实际绘制对不上）。
                 self.blueDotView.frame = CGRectMake(
-                    CGRectGetMinX(nameFrame) - textRect.origin.x,
+                    CGRectGetMinX(nameFrame),
                     dotCenterY - dotSide / 2.0, dotSide, dotSide);
                 nameFrame.origin.x += dotSide + dotGap;
                 nameFrame.size.width = MAX(30.0,
                     nameFrame.size.width - dotSide - dotGap);
                 self.nameLabel.frame = nameFrame;
+                // 标题右移收窄后按新框重算首行中心。
+                dotCenterY = dotCenterYForFrame(nameFrame);
+                self.blueDotView.frame = CGRectMake(
+                    CGRectGetMinX(self.blueDotView.frame),
+                    dotCenterY - dotSide / 2.0, dotSide, dotSide);
             } else {
                 // 居中标题（极简图标桌面）：
-                // 点+标题居中成组，标题框收窄到文字实宽后
-                // 按文字实际矩形定组宽，点右缘紧贴字形左缘；
-                // 长名称截断时文字实宽封顶，整组仍居中。
+                // 点+标题居中成组，组宽按截断后实际绘制宽
+                // 定（长名截断不再按未截断宽算，整组不偏左）；
+                // 标题框收窄到绘制宽+1 防二次截断少一字，
+                // 字形左端落在点+间距之后只留 dotGap。
                 CGFloat sideInset = 8.0;
                 CGFloat maxTextWidth = MAX(20.0,
                     CGRectGetWidth(self.bounds) - dotSide - dotGap -
                         sideInset);
-                CGSize fitted = [self.nameLabel sizeThatFits:
-                    CGSizeMake(maxTextWidth, CGFLOAT_MAX)];
-                CGFloat textWidth = MIN(ceil(fitted.width), maxTextWidth);
-                nameFrame.size.width = textWidth;
-                self.nameLabel.frame = nameFrame;
-                textRect = [self.nameLabel
-                    textRectForBounds:self.nameLabel.bounds
-                    limitedToNumberOfLines:self.nameLabel.numberOfLines];
-                CGFloat glyphWidth = textRect.size.width > 0.0
-                    ? MIN(ceil(textRect.size.width), maxTextWidth)
-                    : textWidth;
+                CGSize fitted = drawnTextSize(maxTextWidth,
+                                              CGRectGetHeight(nameFrame));
+                CGFloat glyphWidth = MIN(ceil(fitted.width),
+                                         maxTextWidth);
+                CGFloat textWidth = MIN(glyphWidth + 1.0,
+                                        maxTextWidth);
                 CGFloat groupWidth = dotSide + dotGap + glyphWidth;
                 CGFloat groupX =
                     (CGRectGetWidth(self.bounds) - groupWidth) / 2.0;
-                // 标题框左端回退文字内边距，使字形左端正好
-                // 落在点+间距之后，点与字之间只留 dotGap。
+                nameFrame.size.width = textWidth;
                 nameFrame.origin.x = groupX + dotSide + dotGap -
-                    textRect.origin.x;
+                    MAX(0.0, (textWidth - glyphWidth) / 2.0);
                 self.nameLabel.frame = nameFrame;
                 // 框宽收窄后行数可能变（长名折两行），按新框
                 // 重算首行字形中心，点不浮在标题上方。
                 dotCenterY = dotCenterYForFrame(nameFrame);
+                CGFloat dotX = groupX;
+                if (fitted.height >
+                        self.nameLabel.font.lineHeight * 1.5) {
+                    // 两行名：首行可能比最宽行窄，点贴首行
+                    // 左端而非最宽行左端。用 TextKit 取首行
+                    // 实际绘制宽（与 UILabel 同排版引擎），
+                    // 首行居中偏移多少点就右移多少。
+                    NSMutableParagraphStyle *style =
+                        [[NSMutableParagraphStyle alloc] init];
+                    style.alignment = NSTextAlignmentCenter;
+                    style.lineBreakMode =
+                        NSLineBreakByTruncatingTail;
+                    NSTextStorage *storage = [[NSTextStorage alloc]
+                        initWithString:self.nameLabel.text ?: @""
+                        attributes:@{
+                            NSFontAttributeName: self.nameLabel.font,
+                            NSParagraphStyleAttributeName: style}];
+                    NSLayoutManager *layoutManager =
+                        [[NSLayoutManager alloc] init];
+                    NSTextContainer *container =
+                        [[NSTextContainer alloc]
+                            initWithSize:CGSizeMake(
+                                textWidth,
+                                CGRectGetHeight(nameFrame))];
+                    container.lineFragmentPadding = 0.0;
+                    container.maximumNumberOfLines =
+                        self.nameLabel.numberOfLines;
+                    [layoutManager addTextContainer:container];
+                    [storage addLayoutManager:layoutManager];
+                    [layoutManager ensureLayoutForTextContainer:
+                        container];
+                    if (layoutManager.numberOfGlyphs > 0) {
+                        CGRect firstLine = [layoutManager
+                            lineFragmentUsedRectForGlyphAtIndex:0
+                            effectiveRange:NULL];
+                        CGFloat firstLineWidth =
+                            MIN(ceil(CGRectGetWidth(firstLine)),
+                                glyphWidth);
+                        if (firstLineWidth > 0.0 &&
+                            firstLineWidth < glyphWidth) {
+                            dotX = groupX +
+                                (glyphWidth - firstLineWidth) / 2.0;
+                        }
+                    }
+                }
                 self.blueDotView.frame = CGRectMake(
-                    groupX, dotCenterY - dotSide / 2.0,
+                    dotX, dotCenterY - dotSide / 2.0,
                     dotSide, dotSide);
             }
         }

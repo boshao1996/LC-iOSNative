@@ -1446,6 +1446,135 @@ void LCNPStoreSourceAppInfos(NSDictionary<NSString *, NSDictionary *> *infos) {
     }
 }
 
+
+/// 失败更新蓝点抑制表：任务判失败/待重试后记包名+文件夹+
+/// 版本+名称。对账只看磁盘版本号变新就记记录亮蓝点，分不清
+/// 是真装成功还是宿主装了一半/装成第二份被判失败——失败
+/// 任务先在这里登记，对账认到抑制就只推进基线不亮点不记
+/// 记录；同版本后来真装成功由 RecordInstalledUpdate 解除。
+static NSMutableArray *LCNPMutableBlueDotSuppressions(void) {
+    id stored = [[LCNPEnv pluginDefaults]
+        objectForKey:LCNPUpdateDefaultsKey(@"failedUpdateSuppressionsV1")];
+    NSMutableArray *result = [NSMutableArray array];
+    if ([stored isKindOfClass:[NSArray class]]) {
+        for (id item in (NSArray *)stored) {
+            if ([item isKindOfClass:[NSDictionary class]]) {
+                [result addObject:
+                    [NSMutableDictionary dictionaryWithDictionary:(NSDictionary *)item]];
+            }
+        }
+    }
+    return result;
+}
+
+static void LCNPSaveBlueDotSuppressions(NSArray *suppressions) {
+    NSArray *trimmed = suppressions.count > 50
+        ? [suppressions subarrayWithRange:
+              NSMakeRange(suppressions.count - 50, 50)]
+        : suppressions;
+    NSUserDefaults *defaults = [LCNPEnv pluginDefaults];
+    [defaults setObject:trimmed
+                 forKey:LCNPUpdateDefaultsKey(@"failedUpdateSuppressionsV1")];
+    [defaults synchronize];
+}
+
+static NSString *LCNPNormalizedAppName(NSString *name) {
+    return [[LCNPStringFromObject(name) ?: @""
+        stringByTrimmingCharactersInSet:
+            [NSCharacterSet whitespaceAndNewlineCharacterSet]]
+        lowercaseString];
+}
+
+/// 抑制是否对上这一份应用：版本必须同版；包名或名称至少
+/// 一项对上；文件夹对不上时要包名+名称都对上才认（装成
+/// 第二份时新拷贝文件夹与原目标不同，仍是这次失败更新的
+/// 落位；同包名不同名拷贝不串抑制）。
+static BOOL LCNPBlueDotSuppressionMatches(NSDictionary *suppression,
+                                          NSString *bundleId,
+                                          NSString *folderName,
+                                          NSString *version,
+                                          NSString *name) {
+    NSString *suppressedVersion =
+        LCNPStringFromObject(suppression[@"version"]) ?: @"";
+    if (suppressedVersion.length == 0 || version.length == 0 ||
+        LCNPCompareVersions(suppressedVersion, version) != NSOrderedSame) {
+        return NO;
+    }
+    NSString *suppressedBundle =
+        LCNPStringFromObject(suppression[@"bundleId"]) ?: @"";
+    NSString *suppressedFolder =
+        LCNPStringFromObject(suppression[@"folderName"]) ?: @"";
+    NSString *suppressedName =
+        LCNPNormalizedAppName(suppression[@"name"]);
+    BOOL bundleMatches = suppressedBundle.length > 0 &&
+        [suppressedBundle isEqualToString:bundleId ?: @""];
+    BOOL nameMatches = suppressedName.length > 0 &&
+        [suppressedName isEqualToString:LCNPNormalizedAppName(name)];
+    if (!bundleMatches && !nameMatches) return NO;
+    if (suppressedFolder.length == 0 ||
+        [suppressedFolder isEqualToString:folderName ?: @""]) {
+        return YES;
+    }
+    return bundleMatches && nameMatches;
+}
+
+void LCNPSuppressBlueDotForFailedUpdate(NSString *bundleId,
+                                        NSString *folderName,
+                                        NSString *version,
+                                        NSString *name) {
+    if (version.length == 0 ||
+        (bundleId.length == 0 && name.length == 0)) return;
+    @synchronized ([LCNPEnv class]) {
+    @try {
+        NSMutableArray *suppressions = LCNPMutableBlueDotSuppressions();
+        BOOL exists = NO;
+        for (NSDictionary *item in suppressions) {
+            if ([LCNPStringFromObject(item[@"bundleId"]) isEqualToString:bundleId ?: @""] &&
+                [LCNPStringFromObject(item[@"folderName"]) isEqualToString:folderName ?: @""] &&
+                LCNPCompareVersions(LCNPStringFromObject(item[@"version"]),
+                                    version) == NSOrderedSame &&
+                [LCNPNormalizedAppName(item[@"name"])
+                    isEqualToString:LCNPNormalizedAppName(name)]) {
+                exists = YES;
+                break;
+            }
+        }
+        if (!exists) {
+            [suppressions addObject:@{
+                @"bundleId": bundleId ?: @"",
+                @"folderName": folderName ?: @"",
+                @"version": version ?: @"",
+                @"name": name ?: @"",
+            }];
+            LCNPSaveBlueDotSuppressions(suppressions);
+        }
+        // 同版本未打开记录一并清掉：失败前对账抢先记的记录
+        // 不能在最近更新里冒充更新成功、更不能继续亮蓝点。
+        NSMutableArray *records = LCNPMutableUpdateRecords();
+        BOOL removed = NO;
+        for (NSInteger i = (NSInteger)records.count - 1; i >= 0; i--) {
+            NSDictionary *record = records[i];
+            if (![record[@"opened"] boolValue] &&
+                LCNPBlueDotSuppressionMatches(
+                    @{@"bundleId": bundleId ?: @"",
+                      @"folderName": folderName ?: @"",
+                      @"version": version ?: @"",
+                      @"name": name ?: @""},
+                    LCNPStringFromObject(record[@"bundleId"]),
+                    LCNPStringFromObject(record[@"folderName"]),
+                    LCNPStringFromObject(record[@"toVersion"]),
+                    LCNPStringFromObject(record[@"name"]))) {
+                [records removeObjectAtIndex:(NSUInteger)i];
+                removed = YES;
+            }
+        }
+        if (removed) LCNPSaveUpdateRecords(records);
+    } @catch (NSException *exception) {
+        // 记不下不影响失败状态本身，桌面下轮对账再兜。
+    }
+    }
+}
+
 void LCNPReconcileInstalledAppsForUpdates(NSArray<LCNPAppModel *> *apps) {
     // 桌面与 App 更新页可能同帧对账，串行化防读-改-写互相覆盖基线。
     @synchronized ([LCNPEnv class]) {
@@ -1455,6 +1584,7 @@ void LCNPReconcileInstalledAppsForUpdates(NSArray<LCNPAppModel *> *apps) {
         NSMutableDictionary *lastOpened =
             LCNPMutableDefaultsDictionary(@"lastOpenedVersionsV2");
         NSMutableArray *records = LCNPMutableUpdateRecords();
+        NSMutableArray *suppressions = LCNPMutableBlueDotSuppressions();
         NSDictionary *sourceInfos = LCNPStoredSourceAppInfos();
         BOOL changed = NO;
         // V3 全清：旧基线已污染（没更新也亮、打开不清），整批作废。
@@ -1523,6 +1653,46 @@ void LCNPReconcileInstalledAppsForUpdates(NSArray<LCNPAppModel *> *apps) {
             if (lastOpened[key] == nil && openedVersion.length > 0) {
                 lastOpened[key] = openedVersion;
                 changed = YES;
+            }
+            // 失败更新抑制：这版是任务判失败/待重试的那版，
+            // 磁盘版本变新也只推进基线，不记记录不亮蓝点；
+            // 同版本未打开记录清掉。真装成功走 Record 解除。
+            BOOL suppressed = NO;
+            for (NSDictionary *item in suppressions) {
+                if (LCNPBlueDotSuppressionMatches(item, app.bundleId,
+                        app.folderName, current, app.displayName)) {
+                    suppressed = YES;
+                    break;
+                }
+            }
+            if (suppressed) {
+                if (![known[key] isEqualToString:current] ||
+                    ![lastOpened[key] isEqualToString:current]) {
+                    known[key] = current;
+                    lastOpened[key] = current;
+                    changed = YES;
+                }
+                for (NSInteger i = (NSInteger)records.count - 1; i >= 0; i--) {
+                    NSDictionary *record = records[i];
+                    if (![record[@"opened"] boolValue] &&
+                        LCNPBlueDotSuppressionMatches(
+                            @{@"bundleId": app.bundleId ?: @"",
+                              @"folderName": app.folderName ?: @"",
+                              @"version": current,
+                              @"name": app.displayName ?: @""},
+                            LCNPStringFromObject(record[@"bundleId"]),
+                            LCNPStringFromObject(record[@"folderName"]),
+                            LCNPStringFromObject(record[@"toVersion"]),
+                            LCNPStringFromObject(record[@"name"]))) {
+                        [records removeObjectAtIndex:(NSUInteger)i];
+                        changed = YES;
+                    }
+                }
+                app.hasUpdatedBlueDot = NO;
+                for (LCNPAppModel *sameKeyApp in groupByKey[key] ?: @[]) {
+                    sameKeyApp.hasUpdatedBlueDot = NO;
+                }
+                continue;
             }
             if (knownVersion.length == 0) {
                 // 首次见到：记基线，不让存量应用齐亮蓝点。
@@ -1720,6 +1890,21 @@ void LCNPRecordInstalledUpdate(LCNPAppModel *app,
         }
         if (source.length > 0) record[@"sourceName"] = source;
         [records insertObject:record atIndex:0];
+        // 真装成功解除同版本失败抑制，蓝点照常亮；别版本/
+        // 别拷贝的失败抑制保留，不连带放行。
+        NSMutableArray *suppressions = LCNPMutableBlueDotSuppressions();
+        BOOL suppressionRemoved = NO;
+        for (NSInteger i = (NSInteger)suppressions.count - 1; i >= 0; i--) {
+            if (LCNPBlueDotSuppressionMatches(suppressions[i],
+                    app.bundleId, app.folderName, current,
+                    app.displayName)) {
+                [suppressions removeObjectAtIndex:(NSUInteger)i];
+                suppressionRemoved = YES;
+            }
+        }
+        if (suppressionRemoved) {
+            LCNPSaveBlueDotSuppressions(suppressions);
+        }
         // 基线同步到当前版本，防随后对账重复记/把记录当存量清掉。
         // 已装未打开蓝点双门控还要「打开版本比当前旧」：手动
         // 导入新装/同版本覆盖时 lastOpened 已等于当前版本，
