@@ -3415,8 +3415,19 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
             snap.autoresizingMask = UIViewAutoresizingFlexibleWidth |
                 UIViewAutoresizingFlexibleHeight;
             snap.alpha = 1.0;
-            if (icon != nil) icon.alpha = 0.0;
         }
+        // 淡入淡出只淡快照/底色，不显图标：有快照藏图标层，
+        // 无快照海报的图标/名称/玻璃也藏，只留图标平均色底色交叉淡。
+        if (icon != nil) {
+            icon.hidden = YES;
+            if (snap == nil &&
+                [icon isKindOfClass:[UIImageView class]]) {
+                clone.backgroundColor = LCNPAverageColorForImage(
+                    [(UIImageView *)icon image]);
+            }
+        }
+        [clone viewWithTag:3003].hidden = YES;
+        [clone viewWithTag:3004].hidden = YES;
         clone.layer.shadowOpacity = 0.0;
         clone.layer.shadowPath = nil;
         clone.alpha = opening ? 0.0 : 1.0;

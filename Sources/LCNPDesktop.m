@@ -81,6 +81,36 @@ static void LCNPReapplyGlassStyle(UIVisualEffectView *view,
 /// 进应用窗口克隆标记：属性被覆盖/动画被打断时也能按标记扫净残留。
 static const NSInteger LCNPLaunchCloneTag = 9102;
 
+/// 默认弹窗标题真居中（照 1.3 排版：标题回系统标题区）。
+/// 系统标题标签宽度只包文字且靠左，只改 textAlignment 不居中
+/// （真机截图证），须把标签撑满父视图可用宽再居中对齐；
+/// 调用方在 layoutIfNeeded 之后调本函数且之后不再触发布局，
+/// 免得自动布局把 frame 冲回靠左。找不到就什么都不做。
+static void LCNPCenterAlertTitleLabel(UIView *view, NSString *title) {
+    if (view == nil || title.length == 0) return;
+    if ([view isKindOfClass:[UILabel class]] &&
+        [((UILabel *)view).text isEqualToString:title]) {
+        UILabel *label = (UILabel *)view;
+        label.textAlignment = NSTextAlignmentCenter;
+        UIView *parent = label.superview;
+        if (parent != nil && parent.bounds.size.width > 0.0) {
+            CGFloat margin = label.frame.origin.x;
+            if (margin < 0.0 || margin > 40.0) margin = 16.0;
+            CGFloat width = parent.bounds.size.width - margin * 2.0;
+            if (width > label.frame.size.width) {
+                CGRect frame = label.frame;
+                frame.origin.x = margin;
+                frame.size.width = width;
+                label.frame = frame;
+            }
+        }
+        return;
+    }
+    for (UIView *subview in view.subviews) {
+        LCNPCenterAlertTitleLabel(subview, title);
+    }
+}
+
 /// 弹窗别太透：系统毛玻璃底上叠一层半实底色，字看得清，
 /// 仍保留一点透感。找不到毛玻璃层就什么都不做。
 static void LCNPStabilizeAlertBackground(UIView *view) {
@@ -1288,9 +1318,9 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
     } else {
         self.nameLabel.font = [UIFont systemFontOfSize:12.0];
         self.nameLabel.textAlignment = NSTextAlignmentCenter;
-        // 手机竖屏紧凑格又窄又矮，塞不下两行标题：改单行
-        // 省略号截断，文字不压下一行图标；其余格（舒适/
-        // 标准/文件夹）格宽格高都够，保持两行不变。
+        // 格又窄又矮塞不下两行标题时改单行省略号截断，
+        // 文字不压下一行图标；紧凑小格走单行，其余格
+        //（舒适/标准/文件夹）格宽格高都够，保持两行。
         BOOL singleLineLabel =
             CGRectGetWidth(self.bounds) < 82.0 &&
             CGRectGetHeight(self.bounds) <
@@ -2181,13 +2211,11 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
             @"• 拖动：四边吸附。";
         NSString *title = [NSString stringWithFormat:
             @"LC-iOSNative v%@", LCNPVersion];
-        // 大标题放正文首行居中：系统标题标签宽度只包文字且靠左，
-        // 改 textAlignment 也不居中（真机已证），首行段落居中才稳。
-        NSString *titleLine = [title stringByAppendingString:@"\n\n"];
-        NSString *message = [[titleLine stringByAppendingString:updateText]
-            stringByAppendingString:floatingText];
+        // 照 1.3 排版：大标题回系统标题区（蓝色居中），正文只放
+        // 更新内容+按钮说明，不再把标题塞正文首行加空行挤行距。
+        NSString *message = [updateText stringByAppendingString:floatingText];
         UIAlertController *alert = [UIAlertController
-            alertControllerWithTitle:nil
+            alertControllerWithTitle:title
                              message:message
                       preferredStyle:UIAlertControllerStyleAlert];
         // 标题蓝色、更新内容小标题红色+正文自适应深色、按钮说明（标题+正文）红色。
@@ -2220,17 +2248,16 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
                                                     weight:UIFontWeightSemibold];
             UIFont *bodyFont = [UIFont systemFontOfSize:13.5
                                                  weight:UIFontWeightRegular];
+            NSAttributedString *attributedTitle =
+                [[NSAttributedString alloc] initWithString:title attributes:@{
+                    NSFontAttributeName: titleFont,
+                    NSForegroundColorAttributeName:
+                        [UIColor systemBlueColor],
+                    NSParagraphStyleAttributeName: titleStyle,
+                    NSKernAttributeName: @0.2,
+                }];
             NSMutableAttributedString *attributedMessage =
                 [[NSMutableAttributedString alloc] init];
-            [attributedMessage appendAttributedString:
-                [[NSAttributedString alloc] initWithString:titleLine
-                    attributes:@{
-                        NSFontAttributeName: titleFont,
-                        NSForegroundColorAttributeName:
-                            [UIColor systemBlueColor],
-                        NSParagraphStyleAttributeName: titleStyle,
-                        NSKernAttributeName: @0.2,
-                    }]];
             [attributedMessage appendAttributedString:
                 [[NSAttributedString alloc] initWithString:updateText
                     attributes:@{
@@ -2255,11 +2282,11 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
                 NSKernAttributeName: @0.3,
             };
             [attributedMessage addAttributes:headingAttributes
-                range:NSMakeRange(titleLine.length,
-                                  @"更新内容：".length)];
+                range:NSMakeRange(0, @"更新内容：".length)];
             [attributedMessage addAttributes:headingAttributes
-                range:NSMakeRange(titleLine.length + updateText.length,
+                range:NSMakeRange(updateText.length,
                                   @"按钮说明：".length)];
+            [alert setValue:attributedTitle forKey:@"attributedTitle"];
             [alert setValue:attributedMessage forKey:@"attributedMessage"];
         } @catch (NSException *exception) {
         }
@@ -2270,10 +2297,13 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
             [defaults synchronize];
             strongSelf.versionNoticePresented = NO;
         }]];
+        // 标题真居中：呈现前后各找一次标题标签撑宽居中
+        // （layout 后再改 frame，之后不再触发布局免冲回靠左）。
         void (^centerAlertTitle)(void) = ^{
             @try {
                 [alert.view layoutIfNeeded];
                 LCNPStabilizeAlertBackground(alert.view);
+                LCNPCenterAlertTitleLabel(alert.view, title);
             } @catch (NSException *exception) {
             }
         };
@@ -5361,19 +5391,20 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
         if (pitchY < basePitchY) pitchY = basePitchY;
         }
     } else {
-        // 极简图标 iPhone 竖屏舒适/标准一排四个、紧凑一排
-        // 五个，iPad 竖屏按宽度加列。仅 iPhone 竖屏+标准
-        // 密度按 iOS 原生大小间距：图标 60（390 宽左右
-        // 边距 30、图标间距 30；375 宽边距/间距 27）；
-        // 舒适与横屏保持原几何（基准图标约 72、边距约
-        // 18），紧凑单独收列距行距（见下）。Dock 不动。
+        // 极简图标 iPhone 三档图标定死（大哥定）：舒适
+        // 72（390 宽，边距约 18、间距约 22，四列）不变，
+        // 标准 64（390 宽边距 24、间距约 29，四列），
+        // 紧凑 58 配小间距（390 宽五列、边距 22、间距
+        // 14，行距目标 78 一排标题，多列多行）；横屏
+        // 标准图标 64，紧凑同样 58 小步距多列多行。
+        // iPad 仍单独一档。
+        // Dock 不动。
         // 格宽=步距（含半个间距），标题/点按区随格走；
         // 原点左移半个间距差，使首尾图标外缘正好落在边距上。
         CGFloat iconSide = nativeIconSide;
         CGFloat edgeMargin =
             LCNPNativeEdgeMarginForScreenWidth(pageWidth);
         BOOL largeScreen = MIN(pageWidth, pageHeight) > 500.0;
-        BOOL phoneCompactPortrait = NO;
         CGFloat largePitchY = 0.0;
         if (largeScreen) {
             // iPad 大屏自适应（竖/横屏同口径）：列数必须
@@ -5423,98 +5454,89 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
                 largePitchY = minimumCellHeight;
             }
         } else if (landscape) {
-            // 手机横屏保持原自适应：列数按宽度、行数按高度，
-            // 格高不够时图标随格高收小留标题，不重叠。
-            columns = (NSInteger)llround(pageWidth / 120.0);
-            columns = MAX(4, MIN(10, columns));
-            rows = (NSInteger)floor(pageHeight / 96.0);
-            rows = MAX(1, MIN(6, rows));
-            edgeMargin = LCNPClamp(pageWidth * 0.03, 20.0, 40.0);
-            CGFloat cellHeight = pageHeight / (CGFloat)rows;
-            iconSide = MIN(iconSide, MAX(48.0, floor(cellHeight - 24.0)));
+            // 手机横屏：舒适保持原自适应（图标约 72）；
+            // 标准图标 64、步距约 90；紧凑图标 58 配小
+            // 间距、步距约 72、行距目标 78，多列多行，
+            // 不把省下的宽度摊成大间距。格高不够时舒适
+            // 图标随格高收小留标题，不重叠。
+            NSInteger density = [LCNPSettings desktopLayoutDensity];
+            if (density == 2) {
+                iconSide = 58.0;
+                edgeMargin = 16.0;
+                columns = (NSInteger)floor((pageWidth - 16.0) / 72.0);
+                columns = MAX(6, MIN(14, columns));
+                rows = (NSInteger)floor(
+                    MAX(0.0, pageHeight - 10.0) / 78.0);
+                rows = MAX(1, MIN(6, rows));
+            } else if (density == 0) {
+                iconSide = 64.0;
+                columns = (NSInteger)llround(pageWidth / 90.0);
+                columns = MAX(5, MIN(12, columns));
+                rows = (NSInteger)floor(pageHeight / 96.0);
+                rows = MAX(1, MIN(6, rows));
+                edgeMargin = LCNPClamp(pageWidth * 0.03, 20.0, 40.0);
+            } else {
+                columns = (NSInteger)llround(pageWidth / 120.0);
+                columns = MAX(4, MIN(10, columns));
+                rows = (NSInteger)floor(pageHeight / 96.0);
+                rows = MAX(1, MIN(6, rows));
+                edgeMargin = LCNPClamp(pageWidth * 0.03, 20.0, 40.0);
+                CGFloat cellHeight = pageHeight / (CGFloat)rows;
+                iconSide = MIN(iconSide,
+                               MAX(48.0, floor(cellHeight - 24.0)));
+            }
         } else {
             columns = 4;
             rows = [self rowCountForScrollHeight:pageHeight];
-            if ([LCNPSettings desktopLayoutDensity] == 2) {
-                // 手机竖屏紧凑必须真紧凑，且分设备档：此前
-                // 只把图标收至 62、仍 4 列同边距，省下的
-                // 宽度全摊进横向间距（390 宽间距反涨到约
-                // 35），行数又被两行标题格高底线压回 5
-                // 行、纵向摊到约 115，比舒适还稀。按屏宽
-                // 分档定列数与图标，间距由屏宽反算落在约
-                // 19–26、边距约 14–17；行数按可用高度与
-                // 一排标题格高直接算（不走密度系数行数，
-                // 免得 375/393 这类高度被系数压少一行、
-                // 行距又摊大）。典型值：375 宽 5 列图标
-                // 50、间距约 24，812 高 7 行行距约 78；
-                // 390/393 宽 5 列图标 53、间距约 23–24、
-                // 7 行行距约 82；402 宽 5 列图标 55、间
-                // 距约 24、7 行行距约 85；428/430 宽 6
-                // 列图标 50、间距约 19、8 行行距约 82。
-                // 长名称单行省略号（见图标标题排版），
-                // 文字与下一行图标仍留约 10pt，不叠。
-                phoneCompactPortrait = YES;
+            NSInteger density = [LCNPSettings desktopLayoutDensity];
+            if (density == 2) {
+                // 紧凑图标比标准小 6 配小间距、多列多行：
+                // 390 宽图标 58 五列边距 22 间距 14，430
+                // 宽六列边距 11 间距 12，375 宽图标 55
+                // 五列边距 17 间距 16.5，340 宽图标 50
+                // 五列边距 10 间距 17.5；行数按图标+20 的
+                // 行距目标直算（390 宽 78：图标 58+图文
+                // 距 3+一行标题约 15+行间留白），标题单行。
+                iconSide = pageWidth >= 390.0 ? 58.0
+                         : pageWidth >= 375.0 ? 55.0
+                         : pageWidth >= 340.0 ? 50.0 : 46.0;
                 if (pageWidth >= 420.0) {
-                    columns = 6; iconSide = 50.0;
-                } else if (pageWidth >= 402.0) {
-                    columns = 5; iconSide = 55.0;
-                } else if (pageWidth >= 390.0) {
-                    columns = 5; iconSide = 53.0;
-                } else if (pageWidth >= 375.0) {
-                    columns = 5; iconSide = 50.0;
-                } else if (pageWidth >= 360.0) {
-                    columns = 5; iconSide = 48.0;
-                } else if (pageWidth >= 340.0) {
-                    columns = 5; iconSide = 46.0;
+                    columns = 6;
+                    edgeMargin = 11.0;
                 } else {
-                    columns = 4; iconSide = 54.0;
+                    columns = 5;
+                    edgeMargin = pageWidth >= 402.0 ? 28.0
+                               : pageWidth >= 390.0 ? 22.0
+                               : pageWidth >= 375.0 ? 17.0
+                               : pageWidth >= 360.0 ? 15.0
+                               : 10.0;
                 }
-                edgeMargin = LCNPClamp(pageWidth * 0.04, 14.0, 18.0);
                 rows = (NSInteger)floor(
-                    MAX(0.0, pageHeight - 10.0) / (iconSide + 28.0));
-                rows = MAX(1, MIN(8, rows));
-            } else if ([LCNPSettings desktopLayoutDensity] == 0) {
-                // 标准密度原生几何：图标 60，边距随屏宽分档，
-                // 间距由屏宽反算（390→30、375→27、430→40）。
-                // 行数不变，图标变小后行间留白同步多出来。
-                iconSide = pageWidth >= 340.0 ? 60.0 : 54.0;
-                edgeMargin = pageWidth >= 430.0 ? 35.0
-                           : pageWidth >= 390.0 ? 30.0
-                           : pageWidth >= 375.0 ? 27.0
-                           : pageWidth >= 340.0 ? 24.0 : 20.0;
-            }
-        }
-        if (!largeScreen &&
-            [LCNPSettings desktopLayoutDensity] == 2) {
-            if (phoneCompactPortrait) {
-                // 手机竖屏紧凑标题单行：格高底线按图标 +
-                // 图文距 3 + 一行标题约 15 + 行间留白约
-                // 10 反算最多行数，文字不压下一行图标，
-                // 行距也不再被可用高度摊大。
-                CGFloat minimumCellHeight = iconSide + 28.0;
-                NSInteger maximumRows = (NSInteger)floor(
-                    MAX(0.0, pageHeight - 10.0) / minimumCellHeight);
-                rows = MIN(rows, MAX(1, maximumRows));
-            } else {
-                // 手机横屏紧凑不能只加行数还保持 72 图标：
-                // 格高会被压到标题压住下一行图标。图标收
-                // 至 62，并按图标 62 + 图文距 3 + 两行标题
-                // 约 29 + 行间留白反算最多行数，保证格高
-                // 至少 98、文字与下一行图标之间仍有数 pt
-                // 间距。
-                iconSide = MIN(iconSide, 62.0);
-                CGFloat minimumCellHeight = iconSide + 36.0;
-                NSInteger maximumRows = (NSInteger)floor(
-                    MAX(0.0, pageHeight - 10.0) / minimumCellHeight);
-                rows = MIN(rows, MAX(1, maximumRows));
+                    MAX(0.0, pageHeight - 10.0) /
+                    (iconSide + 20.0));
+                rows = MAX(1, MIN(10, rows));
+            } else if (density == 0) {
+                // 标准图标比舒适小 8：390 宽 72→64、375
+                // 宽 69→61、340 宽 64→56、更窄 58→52，
+                // 边距比舒适略宽，间距由屏宽反算（390→
+                // 28.7、375→29、430→36.7、340→26.7）。
+                iconSide = pageWidth >= 390.0 ? 64.0
+                         : pageWidth >= 375.0 ? 61.0
+                         : pageWidth >= 340.0 ? 56.0 : 52.0;
+                edgeMargin = pageWidth >= 430.0 ? 32.0
+                           : pageWidth >= 390.0 ? 24.0
+                           : pageWidth >= 375.0 ? 22.0
+                           : pageWidth >= 340.0 ? 18.0 : 16.0;
             }
         }
         CGFloat iconGap = (pageWidth - edgeMargin * 2.0 -
                            iconSide * (CGFloat)columns) /
                           (CGFloat)(columns - 1);
-        if (iconGap < 16.0) {
+        // 间距底线 8：紧凑小间距档（390 宽间距 14）不被
+        // 旧底线 16 反算收小图标；真挤不下才收图标。
+        if (iconGap < 8.0) {
             iconSide = floor((pageWidth - edgeMargin * 2.0 -
-                              16.0 * (CGFloat)(columns - 1)) /
+                              8.0 * (CGFloat)(columns - 1)) /
                              (CGFloat)columns);
             iconGap = (pageWidth - edgeMargin * 2.0 -
                        iconSide * (CGFloat)columns) /
@@ -9064,6 +9086,9 @@ didFinishPicking:(NSArray<PHPickerResult *> *)results {
                                  UIViewAutoresizingFlexibleTopMargin |
                                  UIViewAutoresizingFlexibleBottomMargin;
     cloneIcon.tag = 2001;
+    // 淡入淡出只交叉淡入启动底色：克隆已是全屏，图标层若照常
+    // 铺满 clone.bounds 会整屏显大图标，像放大效果，必须藏掉。
+    if (fadeStyle) cloneIcon.hidden = YES;
     // 启动克隆带同一层白色光泽，与桌面图标无缝衔接；
     // 挂在 cloneIcon 内，随图标一起淡出，不留在全屏窗口上。
     LCNPIconGlossView *launchGloss =

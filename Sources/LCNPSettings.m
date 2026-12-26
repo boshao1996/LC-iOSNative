@@ -75,15 +75,31 @@ static NSString *const LCNPRepoURLString = @"https://github.com/boshao1996/LC-iO
 static NSString *const LCNPSanHeYiRepoURLString = @"https://github.com/boshao1996/LC-SanHeYi";
 static NSString *const LCNPUpdateRepo = @"boshao1996/LC-iOSNative";
 
-/// 更新弹窗标题居中：系统标题标签不跟随富文本段落的居中
-/// （有正文时靠左），在弹窗视图树里找到标题标签强制居中，
-/// 正文左对齐不变。找不到就什么都不做，照常弹出。
+/// 更新弹窗标题真居中：系统标题标签宽度只包文字且靠左，
+/// 只改 textAlignment 不居中（真机截图证），须把标签撑满
+/// 父视图可用宽再居中对齐；调用方在 layoutIfNeeded 之后调
+/// 且之后不再触发布局，免自动布局把 frame 冲回靠左。
+/// 正文左对齐不变，找不到就什么都不做，照常弹出。
 static void LCNPSettingsCenterAlertTitleLabel(UIView *view,
                                               NSString *title) {
     if (view == nil || title.length == 0) return;
     if ([view isKindOfClass:[UILabel class]] &&
         [((UILabel *)view).text isEqualToString:title]) {
-        ((UILabel *)view).textAlignment = NSTextAlignmentCenter;
+        UILabel *label = (UILabel *)view;
+        label.textAlignment = NSTextAlignmentCenter;
+        UIView *parent = label.superview;
+        if (parent != nil && parent.bounds.size.width > 0.0) {
+            CGFloat margin = label.frame.origin.x;
+            if (margin < 0.0 || margin > 40.0) margin = 16.0;
+            CGFloat width = parent.bounds.size.width - margin * 2.0;
+            if (width > label.frame.size.width) {
+                CGRect frame = label.frame;
+                frame.origin.x = margin;
+                frame.size.width = width;
+                label.frame = frame;
+            }
+        }
+        return;
     }
     for (UIView *subview in view.subviews) {
         LCNPSettingsCenterAlertTitleLabel(subview, title);
@@ -469,7 +485,12 @@ static NSInteger LCNPDesktopLayoutDensityNormalized(NSInteger density) {
 + (CGFloat)desktopLayoutDensityFactor {
     switch ([self desktopLayoutDensity]) {
         case 1: return 1.12;
-        case 2: return 0.88;
+        case 2:
+            // 极简图标紧凑行数由 Desktop 按 58 图标小
+            // 步距直算，不走密度系数；iOS 网格仍 0.88。
+            return [self desktopLayoutMode] ==
+                           LCNPDesktopLayoutModeNative
+                       ? 1.0 : 0.88;
         default: return 1.0;
     }
 }
@@ -1975,6 +1996,8 @@ static NSString *LCNPGitHubProxyCurrentDetail(void) {
     *testDetails;
 @property (nonatomic, assign) BOOL loadingList;
 @property (nonatomic, assign) BOOL listFailed;
+/// 本页测速进行中：未测到的先显示，测出暂不可用即隐藏。
+@property (nonatomic, assign) BOOL speedTesting;
 @end
 
 @implementation LCNPGitHubProxyViewController
@@ -2019,8 +2042,28 @@ static NSString *LCNPGitHubProxyCurrentDetail(void) {
     [self.tableView reloadData];
 }
 
+/// 显示用列表：暂不可用的代理不显示（底层全列表不变，
+/// 下载轮换照旧；下次进页复测，恢复可用自动回来）。
+/// 测速中未测到的先显示，测出暂不可用随即隐藏。
+- (NSArray<NSDictionary *> *)visibleProxies {
+    NSMutableArray<NSDictionary *> *visible =
+        [NSMutableArray array];
+    for (NSDictionary *entry in self.proxies) {
+        NSString *detail = self.testDetails[entry[@"base"]];
+        if ([detail isEqualToString:@"暂不可用"]) continue;
+        if (!self.speedTesting &&
+            [entry[@"hasMeasured"] boolValue] &&
+            ![entry[@"measuredOK"] boolValue]) {
+            continue;
+        }
+        [visible addObject:entry];
+    }
+    return visible;
+}
+
 - (void)handleSpeedTest {
     if (LCNPGitHubProxySpeedTesting()) return;
+    self.speedTesting = YES;
     __weak typeof(self) weakSelf = self;
     [self.testingBases removeAllObjects];
     [self.testDetails removeAllObjects];
@@ -2050,6 +2093,7 @@ static NSString *LCNPGitHubProxyCurrentDetail(void) {
             [weakSelf.tableView reloadData];
         },
         ^{
+            weakSelf.speedTesting = NO;
             weakSelf.navigationItem.rightBarButtonItem.title = @"测速";
             weakSelf.navigationItem.rightBarButtonItem.enabled = YES;
             [weakSelf.testingBases removeAllObjects];
@@ -2080,19 +2124,19 @@ titleForFooterInSection:(NSInteger)section {
         return @"远程列表拉取失败，先显示内置全量代理；测速照常进行。";
     }
     return [NSString stringWithFormat:@"共 %ld 条代理，进页自动测速排序。",
-        (long)self.proxies.count];
+        (long)[self visibleProxies].count];
 }
 
 - (NSString *)tableView:(UITableView *)tableView
 titleForHeaderInSection:(NSInteger)section {
     if (section != 1) return nil;
     return [NSString stringWithFormat:@"代理 · %ld 条",
-        (long)self.proxies.count];
+        (long)[self visibleProxies].count];
 }
 
 - (NSInteger)tableView:(UITableView *)tableView
  numberOfRowsInSection:(NSInteger)section {
-    return section == 0 ? 1 : (NSInteger)self.proxies.count;
+    return section == 0 ? 1 : (NSInteger)[self visibleProxies].count;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView
@@ -2114,7 +2158,7 @@ titleForHeaderInSection:(NSInteger)section {
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
         return cell;
     }
-    NSDictionary *entry = self.proxies[indexPath.row];
+    NSDictionary *entry = [self visibleProxies][indexPath.row];
     NSString *detail = nil;
     BOOL testing = [self.testingBases containsObject:entry[@"base"]];
     if (testing) {
@@ -2155,7 +2199,7 @@ titleForHeaderInSection:(NSInteger)section {
 didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     if (indexPath.section != 1) return;
-    NSDictionary *entry = self.proxies[indexPath.row];
+    NSDictionary *entry = [self visibleProxies][indexPath.row];
     // 手动选代理：记住选择，自动轮换随之关闭。
     LCNPGitHubProxySelectBase(entry[@"base"]);
     self.proxies = LCNPGitHubProxyList();
@@ -4652,7 +4696,18 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [self applyUpdateAlertStyle:alert title:title message:message];
     [alert addAction:[UIAlertAction actionWithTitle:@"好"
         style:UIAlertActionStyleDefault handler:nil]];
-    [self presentViewController:alert animated:YES completion:nil];
+    // 标题真居中：呈现前后各找一次标题标签撑宽居中。
+    void (^centerAlertTitle)(void) = ^{
+        @try {
+            [alert.view layoutIfNeeded];
+            LCNPSettingsCenterAlertTitleLabel(alert.view, title);
+        } @catch (NSException *exception) {
+        }
+    };
+    centerAlertTitle();
+    [self presentViewController:alert animated:YES
+                     completion:centerAlertTitle];
+    dispatch_async(dispatch_get_main_queue(), centerAlertTitle);
 }
 
 - (void)presentPendingAutoUpdateAlertWhenAvailable {
