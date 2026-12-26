@@ -595,7 +595,7 @@ static void LCNPInstallScreenTouchHook(BOOL observeGuestTouch) {
 
     // 原球：统一液态玻璃壳（同 Dock/设置通透度）+ 内圈白环 + 中心红点。
     UIVisualEffectView *glass =
-        LCNPStyleGlass(LCNPCreateLiquidGlassView(diameter / 2.0));
+        LCNPStyleGlass(LCNPCreateLiquidGlassViewOuterBorderOnly(diameter / 2.0));
     glass.frame = ball.bounds;
     glass.userInteractionEnabled = NO;
     [ball addSubview:glass];
@@ -1160,7 +1160,7 @@ static const CGFloat LCNPdockItemSpacing = 10.0;
     button.layer.shadowOffset = CGSizeMake(0, 4);
     CGFloat itemDiameter = [self dockItemDiameter];
     UIVisualEffectView *glass =
-        LCNPStyleGlass(LCNPCreateLiquidGlassView(itemDiameter / 2.0));
+        LCNPStyleGlass(LCNPCreateLiquidGlassViewOuterBorderOnly(itemDiameter / 2.0));
     glass.frame = CGRectMake(0, 0, itemDiameter, itemDiameter);
     glass.userInteractionEnabled = NO;
     // 清透液态玻璃：不加深灰/黑 tint，背景色彩透出来。
@@ -1233,7 +1233,7 @@ static const CGFloat LCNPdockItemSpacing = 10.0;
             button.layer.shadowRadius = 10.0;
             button.layer.shadowOffset = CGSizeMake(0, 4);
             UIVisualEffectView *glass =
-                LCNPStyleGlass(LCNPCreateLiquidGlassView(itemDiameter / 2.0));
+                LCNPStyleGlass(LCNPCreateLiquidGlassViewOuterBorderOnly(itemDiameter / 2.0));
             glass.frame = CGRectMake(0, 0, itemDiameter, itemDiameter);
             glass.userInteractionEnabled = NO;
             [button addSubview:glass];
@@ -1246,9 +1246,7 @@ static const CGFloat LCNPdockItemSpacing = 10.0;
             iconView.contentMode = UIViewContentModeScaleAspectFill;
             iconView.layer.cornerRadius = itemDiameter / 2.0;
             iconView.layer.cornerCurve = kCACornerCurveContinuous;
-            iconView.layer.borderWidth = 1.0;
-            iconView.layer.borderColor =
-                [UIColor colorWithWhite:1.0 alpha:0.35].CGColor;
+            // 只留玻璃外层白边，图标不再叠一圈内边。
             iconView.clipsToBounds = YES;
             iconView.userInteractionEnabled = NO;
             [button addSubview:iconView];

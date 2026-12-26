@@ -105,7 +105,7 @@ static void LCNPStabilizeAlertBackground(UIView *view) {
             UIView *overlay = [[UIView alloc] initWithFrame:content.bounds];
             overlay.tag = 9103;
             overlay.backgroundColor = [[UIColor systemBackgroundColor]
-                colorWithAlphaComponent:MAX(0.55, MIN(0.9, LCNPStyleGlassEnabled() ? 0.55 + (50 - LCNPStyleTransparency()) / 100.0 : 0.88))];
+                colorWithAlphaComponent:0.55];
             overlay.autoresizingMask = UIViewAutoresizingFlexibleWidth |
                 UIViewAutoresizingFlexibleHeight;
             overlay.userInteractionEnabled = NO;
@@ -2180,9 +2180,9 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
         NSString *updateText =
             @"更新内容：\n"
             @"• 设置焕新一套统管，原生诸项同源同数。\n"
-            @"• 外观统一打理，深浅背景液态玻璃随心。\n"
+            @"• 外观统一打理，深浅背景液态玻璃清透。\n"
             @"• 多任务管理添新，切换卡双式任选。\n"
-            @"• 进应用过渡添淡入淡出，功能开关一行排布清爽。\n"
+            @"• 进应用过渡添淡入淡出，过渡自然更顺眼。\n"
             @"• Dock 收起四菜单归桌面末席，竖列齿轮暂隐更清爽。\n"
             @"• 源页封面横幅登场，软件源更名曰源。\n";
         NSString *floatingText =
@@ -2618,7 +2618,7 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
     [self.contentView addSubview:self.appCountView];
     [self updateAppCountLabel];
 
-    self.dockView = LCNPStyleGlass(LCNPCreateLiquidGlassView(LCNPStyleCorner(32.0)));
+    self.dockView = LCNPStyleGlass(LCNPCreateLiquidGlassViewOuterBorderOnly(LCNPStyleCorner(32.0)));
     [self.contentView addSubview:self.dockView];
 }
 
@@ -2932,9 +2932,7 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
     CGFloat transparency = LCNPStyleTransparency();
     @try {
         signature = [NSString stringWithFormat:
-            @"%d|%@|%d|%d|%ld|%ld|%d|%.3f",
-            LCNPStyleGlassEnabled() ? 1 : 0,
-            LCNPStyleStored(@"appearance.cornerStyle") ?: @"-",
+            @"%d|%d|%ld|%ld|%d|%.3f",
             [LCNPSettings dockEnabled] ? 1 : 0,
             [LCNPSettings searchEnabled] ? 1 : 0,
             (long)[LCNPSettings desktopLayoutMode],

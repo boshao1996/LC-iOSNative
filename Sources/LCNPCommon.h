@@ -310,7 +310,10 @@ NSString *LCNPUpdateKeyForApp(LCNPAppModel *_Nullable app);
 /// + 折射高光、大圆角。iOS 26+ 优先系统 UIGlassEffect（运行时取类，
 /// 旧 SDK/旧系统退回超薄材质 + 清透 tint + 高光层），不用深色毛玻璃块。
 UIVisualEffectView *LCNPCreateLiquidGlassView(CGFloat cornerRadius);
-/// 同上但不加白色描边（桌面 Dock 用，只保留玻璃底）。
+/// 只保留外层白色描边，不加内侧亮边/折射线（桌面 Dock、悬浮球、
+/// 源页 Dock 用，避免双层白框）；玻璃底与细微高光保留。
+UIVisualEffectView *LCNPCreateLiquidGlassViewOuterBorderOnly(CGFloat cornerRadius);
+/// 同上但不加白色描边（只保留玻璃底）。
 UIVisualEffectView *LCNPCreateLiquidGlassViewWithoutBorder(CGFloat cornerRadius);
 /// 文件夹专用清透液态玻璃：比通用玻璃更透，只留上下缘折射光，
 /// 不铺斜向白雾；文件夹图标、打开面板与标题圆按钮共用。

@@ -20,7 +20,7 @@
 #import <string.h>
 #import <limits.h>
 
-extern UIVisualEffectView *LCNPCreateLiquidGlassView(CGFloat cornerRadius);
+extern UIVisualEffectView *LCNPCreateLiquidGlassViewOuterBorderOnly(CGFloat cornerRadius);
 extern UIVisualEffectView *LCNPStyleGlass(UIVisualEffectView *view);
 extern CGFloat LCNPStyleCorner(CGFloat radius);
 
@@ -15027,6 +15027,7 @@ static UILabel *LCNPSBSourceChipLabel(NSString *text, UIColor *tint, BOOL compac
 @property (nonatomic, strong) UIView *coverBannerView;
 @property (nonatomic, strong) UIImageView *coverImageView;
 @property (nonatomic, copy) NSString *coverHeaderFetchingURL;
+@property (nonatomic, copy) NSString *coverIconSignature;
 @property (nonatomic, strong) UIButton *selectButton;
 @property (nonatomic, strong) NSMutableArray<UIButton *> *sortButtons;
 @property (nonatomic, strong) NSMutableArray<UIButton *> *layoutButtons;
@@ -15523,12 +15524,8 @@ static UILabel *LCNPSBSourceChipLabel(NSString *text, UIColor *tint, BOOL compac
 }
 
 - (CGFloat)coverCornerRadius {
-    // 跟随外观圆角风格（小/标准/大），默认标准 20。
-    id v = [[NSUserDefaults standardUserDefaults]
-        objectForKey:@"LCNP.appearance.cornerStyle"];
-    NSInteger style = [v respondsToSelector:@selector(integerValue)]
-        ? [v integerValue] : 1;
-    return style <= 0 ? 14.0 : (style >= 2 ? 26.0 : 20.0);
+    // 圆角固定标准 20，旧圆角风格存值忽略。
+    return 20.0;
 }
 
 - (UIView *)buildCoverBanner {
@@ -15560,26 +15557,50 @@ static UILabel *LCNPSBSourceChipLabel(NSString *text, UIColor *tint, BOOL compac
                                           alpha:0.16].CGColor;
         [card.layer addSublayer:glow];
     }
-    // 透明宝箱：开盖/箱口/箱身/侧面四片玻璃面，描边+辉光，
-    // 路径在 layoutCoverBanner 按卡片尺寸计算。
+    // 实体透明玻璃宝箱（照原图）：厚边亚克力箱体，箱口内腔
+    // 深紫发光、盖子向右上掀开，前面/侧面/盖面各有玻璃填充
+    // 与折射高光条，不是线框。十片顺序即绘制顺序：
+    // 0 箱口内腔辉光椭圆 1 盖外板 2 盖内板 3 盖侧厚边
+    // 4 箱口内腔 5 箱身右侧面 6 箱身前面 7 前面高光条
+    // 8 盖面高光条 9 箱口厚边框。路径在 layoutCoverBanner
+    // 按卡片尺寸计算。
     NSArray<UIColor *> *chestFills = @[
-        [UIColor colorWithRed:0.65 green:0.45 blue:1.0 alpha:0.20],
-        [UIColor colorWithRed:0.45 green:0.80 blue:1.0 alpha:0.16],
-        [UIColor colorWithRed:0.55 green:0.35 blue:1.0 alpha:0.14],
-        [UIColor colorWithRed:0.30 green:0.65 blue:1.0 alpha:0.18],
+        [UIColor colorWithRed:0.85 green:0.40 blue:1.0 alpha:0.38],
+        [UIColor colorWithRed:0.62 green:0.38 blue:1.0 alpha:0.34],
+        [UIColor colorWithRed:0.45 green:0.22 blue:0.85 alpha:0.30],
+        [UIColor colorWithRed:0.75 green:0.60 blue:1.0 alpha:0.42],
+        [UIColor colorWithRed:0.30 green:0.08 blue:0.55 alpha:0.72],
+        [UIColor colorWithRed:0.38 green:0.55 blue:1.0 alpha:0.34],
+        [UIColor colorWithRed:0.58 green:0.40 blue:1.0 alpha:0.30],
+        [UIColor colorWithWhite:1.0 alpha:0.30],
+        [UIColor colorWithWhite:1.0 alpha:0.24],
+        [UIColor clearColor],
     ];
-    for (NSInteger i = 0; i < 4; i++) {
+    NSArray<UIColor *> *chestStrokes = @[
+        [UIColor clearColor],
+        [UIColor colorWithRed:0.92 green:0.85 blue:1.0 alpha:0.98],
+        [UIColor colorWithRed:0.85 green:0.75 blue:1.0 alpha:0.75],
+        [UIColor colorWithRed:0.95 green:0.90 blue:1.0 alpha:0.95],
+        [UIColor colorWithRed:0.80 green:0.65 blue:1.0 alpha:0.65],
+        [UIColor colorWithRed:0.88 green:0.80 blue:1.0 alpha:0.95],
+        [UIColor colorWithRed:0.94 green:0.88 blue:1.0 alpha:0.98],
+        [UIColor clearColor],
+        [UIColor clearColor],
+        [UIColor colorWithRed:0.96 green:0.90 blue:1.0 alpha:0.98],
+    ];
+    NSArray<NSNumber *> *chestWidths = @[@0.0, @2.6, @1.4, @2.0, @1.2,
+                                         @2.4, @2.8, @0.0, @0.0, @3.0];
+    for (NSInteger i = 0; i < (NSInteger)chestFills.count; i++) {
         CAShapeLayer *piece = [CAShapeLayer layer];
         piece.name = [NSString stringWithFormat:@"coverChest%ld", (long)i];
         piece.fillColor = chestFills[i].CGColor;
-        piece.strokeColor = [UIColor colorWithRed:0.80 green:0.70 blue:1.0
-                                            alpha:0.90].CGColor;
-        piece.lineWidth = 1.6;
+        piece.strokeColor = chestStrokes[i].CGColor;
+        piece.lineWidth = chestWidths[i].doubleValue;
         piece.lineJoin = kCALineJoinRound;
-        piece.shadowColor = [UIColor colorWithRed:0.65 green:0.30 blue:1.0
+        piece.shadowColor = [UIColor colorWithRed:0.70 green:0.30 blue:1.0
                                             alpha:1].CGColor;
-        piece.shadowOpacity = 0.75;
-        piece.shadowRadius = 10.0;
+        piece.shadowOpacity = i == 0 ? 0.95 : 0.65;
+        piece.shadowRadius = i == 0 ? 16.0 : 9.0;
         piece.shadowOffset = CGSizeZero;
         [card.layer addSublayer:piece];
     }
@@ -15589,8 +15610,9 @@ static UILabel *LCNPSBSourceChipLabel(NSString *text, UIColor *tint, BOOL compac
         spark.fillColor = [UIColor colorWithWhite:1.0 alpha:0.75].CGColor;
         [card.layer addSublayer:spark];
     }
-    // 漂浮应用图标：通用符号小方块（不仿具体应用商标图标），
-    // 位置/大小/倾角在 layoutCoverBanner 按比例排布。
+    // 漂浮应用图标：优先源里真实热门应用图标（iconURL 缓存），
+    // 无图才用通用符号小方块兜底；位置/大小/倾角照原图从
+    // 箱口漂浮散开，在 layoutCoverBanner 按比例排布。
     NSArray<NSString *> *iconSymbols = @[@"message.fill", @"music.note",
         @"bag.fill", @"play.fill", @"camera.fill", @"cloud.fill",
         @"heart.fill", @"gamecontroller.fill"];
@@ -15618,6 +15640,17 @@ static UILabel *LCNPSBSourceChipLabel(NSString *text, UIColor *tint, BOOL compac
                                        [UIColor whiteColor])];
         glyph.contentMode = UIViewContentModeScaleAspectFit;
         [icon addSubview:glyph];
+        // 真实应用图标盖在通用符号之上（refreshCoverIcons 从源
+        // 热门应用 iconURL 走图标缓存加载）；无图/加载失败时
+        // 露出下面的通用符号兜底。圆角裁切在 layoutCoverBanner。
+        UIImageView *realIcon = [[UIImageView alloc] initWithFrame:CGRectZero];
+        realIcon.contentMode = UIViewContentModeScaleAspectFill;
+        realIcon.clipsToBounds = YES;
+        realIcon.hidden = YES;
+        [icon addSubview:realIcon];
+        objc_setAssociatedObject(icon, @"coverFallbackColor",
+                                 iconColors[i],
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [card addSubview:icon];
     }
     _coverImageView = [[UIImageView alloc] initWithFrame:CGRectZero];
@@ -15638,12 +15671,21 @@ static UILabel *LCNPSBSourceChipLabel(NSString *text, UIColor *tint, BOOL compac
                                 [UIColor whiteColor]);
     name.tag = 9102;
     name.numberOfLines = 2;
+    // 两行完整显示绝不省略号截断：按词换行 + 窄处自动缩字，
+    // 字号与行高在 layoutCoverBanner 按卡片尺寸适配。
+    name.lineBreakMode = NSLineBreakByWordWrapping;
+    name.adjustsFontSizeToFitWidth = YES;
+    name.minimumScaleFactor = 0.65;
+    name.baselineAdjustment = UIBaselineAdjustmentAlignCenters;
     [card addSubview:name];
     UILabel *sub = LCNPSBLabel(@"· 多源聚合\n· 自动更新\n· 高速下载",
         13.0, UIFontWeightMedium,
         [UIColor colorWithWhite:1.0 alpha:0.92]);
     sub.tag = 9103;
     sub.numberOfLines = 3;
+    sub.lineBreakMode = NSLineBreakByWordWrapping;
+    sub.adjustsFontSizeToFitWidth = YES;
+    sub.minimumScaleFactor = 0.70;
     [card addSubview:sub];
     // 点横幅换图/恢复默认（菜单），不挤压列表卡片规格。
     UIButton *tap = [UIButton buttonWithType:UIButtonTypeCustom];
@@ -15694,40 +15736,87 @@ static UILabel *LCNPSBSourceChipLabel(NSString *text, UIColor *tint, BOOL compac
                 [UIBezierPath bezierPathWithOvalInRect:layer.bounds].CGPath;
         } else if ([layer.name hasPrefix:@"coverChest"]) {
             NSInteger i = [[layer.name substringFromIndex:10] integerValue];
-            // 宝箱占右半：箱口中心 (cx, cy)，箱宽 bw、箱高 bh。
-            CGFloat cx = cw * 0.75, cy = ch * 0.56;
-            CGFloat bw = MIN(cw * 0.36, ch * 1.15), bh = ch * 0.34;
+            // 实体玻璃宝箱照原图透视：前面四角 A/B/C/D，纵深
+            // 向右上偏移 v 得后四角 A'/B'/C'/D'；盖子铰链在
+            // 后上边 A'-B'，向右上掀开，远边再偏移 u。
+            // 坐标按卡片比例（iPhone 约 361x159），iPad 自适应。
+            CGPoint A = CGPointMake(cw * 0.605, ch * 0.545);
+            CGPoint B = CGPointMake(cw * 0.855, ch * 0.625);
+            CGPoint C = CGPointMake(cw * 0.845, ch * 0.900);
+            CGPoint D = CGPointMake(cw * 0.618, ch * 0.822);
+            CGPoint v = CGPointMake(cw * 0.078, -ch * 0.085);
+            CGPoint Ap = CGPointMake(A.x + v.x, A.y + v.y);
+            CGPoint Bp = CGPointMake(B.x + v.x, B.y + v.y);
+            CGPoint Cp = CGPointMake(C.x + v.x, C.y + v.y);
+            CGPoint u = CGPointMake(cw * 0.040, -ch * 0.365);
+            CGPoint App = CGPointMake(Ap.x + u.x, Ap.y + u.y);
+            CGPoint Bpp = CGPointMake(Bp.x + u.x, Bp.y + u.y);
+            // 盖内板：外板四角向重心内缩 12%，做出厚边层次。
+            CGPoint lidCenter = CGPointMake(
+                (Ap.x + Bp.x + Bpp.x + App.x) / 4.0,
+                (Ap.y + Bp.y + Bpp.y + App.y) / 4.0);
+            CGPoint (^inset)(CGPoint, CGFloat) =
+                ^CGPoint(CGPoint point, CGFloat ratio) {
+                return CGPointMake(point.x + (lidCenter.x - point.x) * ratio,
+                                   point.y + (lidCenter.y - point.y) * ratio);
+            };
+            // 盖侧厚边：远边与铰链边各外推一小段。
+            CGPoint t = CGPointMake(cw * 0.014, ch * 0.016);
+            CGPoint BppT = CGPointMake(Bpp.x + t.x, Bpp.y + t.y);
+            CGPoint BpT = CGPointMake(Bp.x + t.x, Bp.y + t.y);
             NSArray<NSArray<NSValue *> *> *polys = @[
-                // 开盖（向右上掀开的玻璃盖）
-                @[[NSValue valueWithCGPoint:CGPointMake(cx - bw * 0.08, cy - bh * 0.10)],
-                  [NSValue valueWithCGPoint:CGPointMake(cx + bw * 0.52, cy - bh * 1.05)],
-                  [NSValue valueWithCGPoint:CGPointMake(cx + bw * 0.78, cy - bh * 0.82)],
-                  [NSValue valueWithCGPoint:CGPointMake(cx + bw * 0.30, cy + bh * 0.08)]],
-                // 箱口（透视四边形）
-                @[[NSValue valueWithCGPoint:CGPointMake(cx - bw * 0.50, cy)],
-                  [NSValue valueWithCGPoint:CGPointMake(cx - bw * 0.08, cy - bh * 0.10)],
-                  [NSValue valueWithCGPoint:CGPointMake(cx + bw * 0.30, cy + bh * 0.08)],
-                  [NSValue valueWithCGPoint:CGPointMake(cx + bw * 0.50, cy + bh * 0.22)]],
-                // 箱身正面
-                @[[NSValue valueWithCGPoint:CGPointMake(cx - bw * 0.50, cy)],
-                  [NSValue valueWithCGPoint:CGPointMake(cx + bw * 0.50, cy + bh * 0.22)],
-                  [NSValue valueWithCGPoint:CGPointMake(cx + bw * 0.42, cy + bh * 1.05)],
-                  [NSValue valueWithCGPoint:CGPointMake(cx - bw * 0.42, cy + bh * 0.88)]],
-                // 箱身右侧面高光
-                @[[NSValue valueWithCGPoint:CGPointMake(cx + bw * 0.30, cy + bh * 0.08)],
-                  [NSValue valueWithCGPoint:CGPointMake(cx + bw * 0.50, cy + bh * 0.22)],
-                  [NSValue valueWithCGPoint:CGPointMake(cx + bw * 0.42, cy + bh * 1.05)],
-                  [NSValue valueWithCGPoint:CGPointMake(cx + bw * 0.24, cy + bh * 0.92)]],
+                // 0 箱口内腔辉光（椭圆，下方单独处理）
+                @[],
+                // 1 盖外板
+                @[[NSValue valueWithCGPoint:Ap], [NSValue valueWithCGPoint:Bp],
+                  [NSValue valueWithCGPoint:Bpp], [NSValue valueWithCGPoint:App]],
+                // 2 盖内板
+                @[[NSValue valueWithCGPoint:inset(Ap, 0.14)],
+                  [NSValue valueWithCGPoint:inset(Bp, 0.14)],
+                  [NSValue valueWithCGPoint:inset(Bpp, 0.14)],
+                  [NSValue valueWithCGPoint:inset(App, 0.14)]],
+                // 3 盖侧厚边
+                @[[NSValue valueWithCGPoint:Bp], [NSValue valueWithCGPoint:Bpp],
+                  [NSValue valueWithCGPoint:BppT], [NSValue valueWithCGPoint:BpT]],
+                // 4 箱口内腔（深紫，图标从这里漂出）
+                @[[NSValue valueWithCGPoint:A], [NSValue valueWithCGPoint:B],
+                  [NSValue valueWithCGPoint:Bp], [NSValue valueWithCGPoint:Ap]],
+                // 5 箱身右侧面
+                @[[NSValue valueWithCGPoint:B], [NSValue valueWithCGPoint:C],
+                  [NSValue valueWithCGPoint:Cp], [NSValue valueWithCGPoint:Bp]],
+                // 6 箱身前面
+                @[[NSValue valueWithCGPoint:A], [NSValue valueWithCGPoint:B],
+                  [NSValue valueWithCGPoint:C], [NSValue valueWithCGPoint:D]],
+                // 7 前面折射高光条（斜向窄带）
+                @[[NSValue valueWithCGPoint:CGPointMake(cw * 0.660, ch * 0.575)],
+                  [NSValue valueWithCGPoint:CGPointMake(cw * 0.700, ch * 0.588)],
+                  [NSValue valueWithCGPoint:CGPointMake(cw * 0.665, ch * 0.855)],
+                  [NSValue valueWithCGPoint:CGPointMake(cw * 0.632, ch * 0.842)]],
+                // 8 盖面折射高光条
+                @[[NSValue valueWithCGPoint:CGPointMake(cw * 0.760, ch * 0.155)],
+                  [NSValue valueWithCGPoint:CGPointMake(cw * 0.792, ch * 0.168)],
+                  [NSValue valueWithCGPoint:CGPointMake(cw * 0.765, ch * 0.430)],
+                  [NSValue valueWithCGPoint:CGPointMake(cw * 0.738, ch * 0.418)]],
+                // 9 箱口厚边框（只描边）
+                @[[NSValue valueWithCGPoint:A], [NSValue valueWithCGPoint:B],
+                  [NSValue valueWithCGPoint:Bp], [NSValue valueWithCGPoint:Ap]],
             ];
-            UIBezierPath *path = [UIBezierPath bezierPath];
-            NSArray<NSValue *> *points = polys[MIN(i, 3)];
-            [path moveToPoint:points[0].CGPointValue];
-            for (NSUInteger p = 1; p < points.count; p++) {
-                [path addLineToPoint:points[p].CGPointValue];
-            }
-            [path closePath];
             layer.frame = card.bounds;
-            ((CAShapeLayer *)layer).path = path.CGPath;
+            if (i == 0) {
+                CGRect glowRect = CGRectMake(cw * 0.615, ch * 0.400,
+                                             cw * 0.300, ch * 0.300);
+                ((CAShapeLayer *)layer).path =
+                    [UIBezierPath bezierPathWithOvalInRect:glowRect].CGPath;
+            } else {
+                UIBezierPath *path = [UIBezierPath bezierPath];
+                NSArray<NSValue *> *points = polys[MIN(i, 9)];
+                [path moveToPoint:points[0].CGPointValue];
+                for (NSUInteger p = 1; p < points.count; p++) {
+                    [path addLineToPoint:points[p].CGPointValue];
+                }
+                [path closePath];
+                ((CAShapeLayer *)layer).path = path.CGPath;
+            }
         } else if ([layer.name hasPrefix:@"coverSpark"]) {
             NSInteger i = [[layer.name substringFromIndex:10] integerValue];
             // 固定伪随机散布在右半光效区，避免每次布局跳动。
@@ -15739,12 +15828,13 @@ static UILabel *LCNPSBSourceChipLabel(NSString *text, UIColor *tint, BOOL compac
                 [UIBezierPath bezierPathWithOvalInRect:layer.bounds].CGPath;
         }
     }
-    // 漂浮图标：绕宝箱上方弧线排布，大小/倾角各异。
+    // 漂浮图标照原图：从箱口漂出向左上散开，大图标压箱口
+    // 左侧与前面左下，小图标沿弧线拖尾到左上，大小/倾角各异。
     NSArray<NSArray<NSNumber *> *> *iconLayout = @[
-        @[@0.565, @0.52, @0.30, @-0.14], @[@0.655, @0.66, @0.24, @0.10],
-        @[@0.660, @0.34, @0.25, @0.08],  @[@0.585, @0.26, @0.18, @-0.10],
-        @[@0.700, @0.20, @0.19, @0.12],  @[@0.760, @0.12, @0.17, @-0.08],
-        @[@0.625, @0.14, @0.16, @0.14],  @[@0.540, @0.38, @0.17, @0.06],
+        @[@0.538, @0.488, @0.300, @-0.10], @[@0.622, @0.672, @0.258, @0.12],
+        @[@0.652, @0.332, @0.208, @0.06],  @[@0.722, @0.208, @0.168, @-0.08],
+        @[@0.664, @0.142, @0.138, @0.10],  @[@0.596, @0.202, @0.118, @-0.14],
+        @[@0.550, @0.302, @0.098, @0.08],  @[@0.708, @0.642, @0.152, @0.14],
     ];
     for (NSInteger i = 0; i < (NSInteger)iconLayout.count; i++) {
         UIView *icon = [card viewWithTag:9200 + i];
@@ -15759,17 +15849,53 @@ static UILabel *LCNPSBSourceChipLabel(NSString *text, UIColor *tint, BOOL compac
             iconLayout[i][3].doubleValue);
         UIImageView *glyph = icon.subviews.firstObject;
         glyph.frame = CGRectInset(icon.bounds, size * 0.22, size * 0.22);
+        if (icon.subviews.count > 1) {
+            UIImageView *realIcon = icon.subviews[1];
+            realIcon.frame = icon.bounds;
+            realIcon.layer.cornerRadius = size * 0.24;
+            realIcon.layer.cornerCurve = kCACornerCurveContinuous;
+        }
     }
     _coverImageView.frame = card.bounds;
     UILabel *name = [card viewWithTag:9102];
     UILabel *sub = [card viewWithTag:9103];
-    CGFloat textW = cw * 0.44;
-    name.font = [UIFont systemFontOfSize:MIN(32.0, ch * 0.20)
-                                  weight:UIFontWeightBold];
-    sub.font = [UIFont systemFontOfSize:MIN(14.0, ch * 0.088)
-                                 weight:UIFontWeightMedium];
-    name.frame = CGRectMake(20.0, ch * 0.10, textW, ch * 0.46);
-    sub.frame = CGRectMake(20.0, ch * 0.58, textW, ch * 0.38);
+    // 标题两行完整显示：字号同时受卡高与文本宽约束（最长行
+    // 「一站更新」四字全角宽），框高按两行行高+行距给足，
+    // 不再因框高不足被截成一行省略号。
+    CGFloat textW = cw * 0.40;
+    CGFloat titleSize = MIN(MIN(32.0, ch * 0.178), textW / 4.08);
+    UIFont *titleFont = [UIFont systemFontOfSize:titleSize
+                                          weight:UIFontWeightBold];
+    name.font = titleFont;
+    NSMutableParagraphStyle *titleStyle =
+        [[NSMutableParagraphStyle alloc] init];
+    titleStyle.lineSpacing = titleSize * 0.16;
+    titleStyle.lineBreakMode = NSLineBreakByWordWrapping;
+    name.attributedText = [[NSAttributedString alloc]
+        initWithString:@"好软件\n一站更新"
+            attributes:@{NSFontAttributeName: titleFont,
+                         NSForegroundColorAttributeName: [UIColor whiteColor],
+                         NSParagraphStyleAttributeName: titleStyle}];
+    CGFloat titleH = titleFont.lineHeight * 2.0 + titleStyle.lineSpacing + 2.0;
+    name.frame = CGRectMake(20.0, ch * 0.065, textW, titleH);
+    CGFloat subSize = MIN(13.5, ch * 0.080);
+    UIFont *subFont = [UIFont systemFontOfSize:subSize
+                                        weight:UIFontWeightMedium];
+    sub.font = subFont;
+    NSMutableParagraphStyle *subStyle =
+        [[NSMutableParagraphStyle alloc] init];
+    subStyle.lineSpacing = subSize * 0.42;
+    subStyle.lineBreakMode = NSLineBreakByWordWrapping;
+    sub.attributedText = [[NSAttributedString alloc]
+        initWithString:@"· 多源聚合\n· 自动更新\n· 高速下载"
+            attributes:@{NSFontAttributeName: subFont,
+                         NSForegroundColorAttributeName:
+                             [UIColor colorWithWhite:1.0 alpha:0.92],
+                         NSParagraphStyleAttributeName: subStyle}];
+    CGFloat subH = subFont.lineHeight * 3.0 + subStyle.lineSpacing * 2.0 + 2.0;
+    CGFloat subY = MIN(ch - subH - ch * 0.055,
+                       CGRectGetMaxY(name.frame) + ch * 0.045);
+    sub.frame = CGRectMake(20.0, subY, textW, subH);
     UIButton *tap = [card viewWithTag:9104];
     tap.frame = card.bounds;
 }
@@ -15831,7 +15957,109 @@ static UILabel *LCNPSBSourceChipLabel(NSString *text, UIColor *tint, BOOL compac
     }
 }
 
+/// 漂浮图标取源里真实热门应用图标：目录条目按知名应用名
+/// 优先、多源都有（alternates 多）加权排序，去重后取前 8
+/// 个 iconURL 走现有图标缓存（内存+磁盘）加载；无图/加载
+/// 失败保留通用符号兜底。目录未就绪时先兜底，reloadAll
+/// 每次刷新封面时重选，签名不变不重复加载。
+- (void)refreshCoverIcons {
+    UIView *card = [_coverBannerView viewWithTag:9101];
+    if (card == nil) return;
+    NSArray<NSString *> *famous = @[
+        @"微信", @"抖音", @"支付宝", @"QQ", @"淘宝", @"拼多多",
+        @"小红书", @"哔哩哔哩", @"bilibili", @"京东", @"微博",
+        @"网易云音乐", @"QQ音乐", @"美团", @"高德地图", @"百度",
+        @"快手", @"知乎", @"闲鱼", @"王者荣耀", @"和平精英",
+        @"原神", @"爱奇艺", @"腾讯视频", @"优酷", @"芒果TV",
+        @"饿了么", @"得物", @"夸克", @"UC浏览器", @"滴滴",
+        @"携程", @"同程", @"链家", @"贝壳", @"豆瓣", @"虎扑",
+        @"Keep", @"薄荷", @"醒图", @"剪映", @"美图秀秀",
+    ];
+    NSMutableArray<NSDictionary *> *scored = [NSMutableArray array];
+    for (NSDictionary *entry in _store.catalog ?: @[]) {
+        if (entry[@"junkReason"] != nil) continue;
+        NSDictionary *app = entry[@"app"];
+        NSString *iconURL = LCNPSBString(app[@"iconURL"]);
+        NSString *name = LCNPSBString(app[@"name"]);
+        if (iconURL.length == 0 || name.length == 0) continue;
+        NSURL *url = [NSURL URLWithString:iconURL];
+        NSString *scheme = url.scheme.lowercaseString;
+        if (![scheme isEqualToString:@"https"] &&
+            ![scheme isEqualToString:@"http"]) continue;
+        NSInteger score = (NSInteger)[entry[@"alternates"] count] * 30;
+        NSString *famousKey = nil;
+        for (NSUInteger f = 0; f < famous.count; f++) {
+            if ([name rangeOfString:famous[f]
+                            options:NSCaseInsensitiveSearch].location !=
+                NSNotFound) {
+                score += 1000 - (NSInteger)f * 10;
+                famousKey = famous[f];
+                break;
+            }
+        }
+        [scored addObject:@{@"score": @(score),
+                            @"iconURL": iconURL,
+                            @"bundleID": app[@"bundleIdentifier"] ?: @"",
+                            @"famousKey": famousKey ?: @""}];
+    }
+    [scored sortUsingComparator:
+        ^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        return [b[@"score"] compare:a[@"score"]];
+    }];
+    NSMutableArray<NSString *> *urls = [NSMutableArray array];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    for (NSDictionary *item in scored) {
+        if (urls.count >= 8) break;
+        NSString *bundleID = item[@"bundleID"];
+        NSString *famousKey = item[@"famousKey"];
+        if ([seen containsObject:item[@"iconURL"]] ||
+            (bundleID.length > 0 && [seen containsObject:bundleID]) ||
+            (famousKey.length > 0 && [seen containsObject:famousKey])) {
+            continue;
+        }
+        [seen addObject:item[@"iconURL"]];
+        if (bundleID.length > 0) [seen addObject:bundleID];
+        if (famousKey.length > 0) [seen addObject:famousKey];
+        [urls addObject:item[@"iconURL"]];
+    }
+    NSString *signature = [urls componentsJoinedByString:@"|"];
+    if ([signature isEqualToString:_coverIconSignature ?: @""]) return;
+    _coverIconSignature = signature;
+    for (NSInteger i = 0; i < 8; i++) {
+        UIView *icon = [card viewWithTag:9200 + i];
+        if (icon == nil || icon.subviews.count < 2) continue;
+        UIImageView *glyph = icon.subviews.firstObject;
+        UIImageView *realIcon = icon.subviews[1];
+        UIColor *fallback = objc_getAssociatedObject(icon,
+                                                     @"coverFallbackColor");
+        // 先回兜底，真实图标到手再盖上，防旧图串位。
+        realIcon.image = nil;
+        realIcon.hidden = YES;
+        glyph.hidden = NO;
+        icon.backgroundColor = fallback;
+        if (i >= (NSInteger)urls.count) continue;
+        NSString *iconURL = urls[i];
+        __weak typeof(self) weakSelf = self;
+        __weak UIView *weakIcon = icon;
+        [[LCNPSBIconCache sharedCache] loadImageForURLString:iconURL
+                                                  completion:^(UIImage *image) {
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            UIView *strongIcon = weakIcon;
+            if (strongSelf == nil || strongIcon == nil || image == nil) return;
+            if (![strongSelf.coverIconSignature isEqualToString:signature]) return;
+            if (strongIcon.subviews.count < 2) return;
+            UIImageView *strongGlyph = strongIcon.subviews.firstObject;
+            UIImageView *strongReal = strongIcon.subviews[1];
+            strongReal.image = image;
+            strongReal.hidden = NO;
+            strongGlyph.hidden = YES;
+            strongIcon.backgroundColor = [UIColor clearColor];
+        }];
+    }
+}
+
 - (void)refreshCoverBanner {
+    [self refreshCoverIcons];
     // 1) 自定义图最高优先。
     NSURL *url = [self coverBannerURL];
     NSData *data = url ? [NSData dataWithContentsOfURL:url] : nil;
@@ -15929,12 +16157,12 @@ static UILabel *LCNPSBSourceChipLabel(NSString *text, UIColor *tint, BOOL compac
 - (void)buildDock {
     _dockView = [[UIView alloc] initWithFrame:CGRectZero];
     // 源页底部 Dock 与桌面 Dock 同一套液态玻璃：清透底+
-    // 边缘高光描边，玻璃开关/通透度/圆角统一控制。
+    // 边缘高光描边，固定默认液态玻璃。
     _dockView.backgroundColor = [UIColor clearColor];
     _dockView.layer.cornerRadius = LCNPStyleCorner(28.0);
     _dockView.layer.cornerCurve = kCACornerCurveContinuous;
     UIVisualEffectView *dockGlass =
-        LCNPStyleGlass(LCNPCreateLiquidGlassView(LCNPStyleCorner(28.0)));
+        LCNPStyleGlass(LCNPCreateLiquidGlassViewOuterBorderOnly(LCNPStyleCorner(28.0)));
     dockGlass.tag = 991003;
     dockGlass.userInteractionEnabled = NO;
     dockGlass.autoresizingMask =
@@ -15982,7 +16210,7 @@ static UILabel *LCNPSBSourceChipLabel(NSString *text, UIColor *tint, BOOL compac
 }
 
 - (void)refreshDock {
-    // 通透度/圆角改后底部 Dock 玻璃即时跟随。
+    // 底部 Dock 玻璃固定默认样式，刷新时重套。
     UIVisualEffectView *dockGlass =
         (UIVisualEffectView *)[_dockView viewWithTag:991003];
     if ([dockGlass isKindOfClass:[UIVisualEffectView class]]) {
