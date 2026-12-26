@@ -3718,3 +3718,492 @@ static id LCNPAppInfoInitSwizzled(id target, SEL selector, id bundlePath) {
 }
 
 @end
+
+#pragma mark - GitHub 加速（代理列表/测速/候选）
+
+// 独立实现：远程镜像列表 + 内置兜底 + 测速排序 + 下载失败/
+// 过慢逐个轮换、最后直连。只拼 github.com /
+// raw.githubusercontent.com 地址，其他链接一律不套代理。
+static NSString *const LCNPGHProxyRemoteListURL =
+    @"https://git.hiwiki.org/data/mirror-speeds.json";
+static NSString *const LCNPGHProxyProbeOriginalURL =
+    @"https://github.com/boshao1996/LC-iOSNative/releases/download/"
+    @"v1.3/LC-iOSNative_v1.3.dylib";
+
+static NSArray<NSUserDefaults *> *LCNPGHProxyDefaults(void) {
+    return @[[LCNPEnv pluginDefaults],
+             [NSUserDefaults standardUserDefaults]];
+}
+static id LCNPGHProxyStored(NSString *suffix) {
+    NSString *key = [@"LCNP.githubProxy." stringByAppendingString:suffix];
+    for (NSUserDefaults *defaults in LCNPGHProxyDefaults()) {
+        id value = [defaults objectForKey:key];
+        if (value != nil) return value;
+    }
+    return nil;
+}
+static void LCNPGHProxyStore(NSString *suffix, id value) {
+    NSString *key = [@"LCNP.githubProxy." stringByAppendingString:suffix];
+    @try {
+        for (NSUserDefaults *defaults in LCNPGHProxyDefaults()) {
+            if (value == nil) [defaults removeObjectForKey:key];
+            else [defaults setObject:value forKey:key];
+            [defaults synchronize];
+        }
+    } @catch (NSException *exception) {}
+}
+
+BOOL LCNPGitHubProxyEnabled(void) {
+    id value = LCNPGHProxyStored(@"enabled");
+    return [value isKindOfClass:[NSNumber class]]
+        ? [value boolValue] : YES;
+}
+void LCNPGitHubProxySetEnabled(BOOL enabled) {
+    LCNPGHProxyStore(@"enabled", @(enabled));
+    if (enabled) LCNPGitHubProxyRefreshList(NO, nil);
+}
+BOOL LCNPGitHubProxyAutoRotate(void) {
+    id value = LCNPGHProxyStored(@"autoRotate");
+    return [value isKindOfClass:[NSNumber class]]
+        ? [value boolValue] : YES;
+}
+void LCNPGitHubProxySetAutoRotate(BOOL autoRotate) {
+    LCNPGHProxyStore(@"autoRotate", @(autoRotate));
+}
+void LCNPGitHubProxySelectBase(NSString *base) {
+    if (base.length == 0) return;
+    LCNPGHProxyStore(@"selectedBase", base);
+    LCNPGHProxyStore(@"autoRotate", @NO);
+}
+
+/// 内置兜底（远程列表从没拉到时用）：base + 原始完整 URL 拼接。
+static NSArray<NSDictionary *> *LCNPGHProxyBuiltinList(void) {
+    NSMutableArray *list = [NSMutableArray array];
+    for (NSString *host in @[@"gh-proxy.com", @"ghfast.top",
+                             @"mirror.ghproxy.com", @"fastgit.cc",
+                             @"gh.monlor.com", @"git.yylx.win",
+                             @"getgit.love8yun.eu.org",
+                             @"777.z321.cc.cd"]) {
+        [list addObject:@{
+            @"base": [NSString stringWithFormat:@"https://%@/", host],
+            @"label": host,
+            @"pathPrefix": @"https://github.com",
+            @"publishedSpeed": @0,
+            @"publishedLatency": @0,
+        }];
+    }
+    return list;
+}
+
+static NSArray<NSDictionary *> *LCNPGHProxyRawList(void) {
+    id cached = LCNPGHProxyStored(@"listCache");
+    if ([cached isKindOfClass:[NSArray class]] &&
+        [(NSArray *)cached count] > 0) {
+        NSMutableArray *list = [NSMutableArray array];
+        for (id entry in (NSArray *)cached) {
+            if ([entry isKindOfClass:[NSDictionary class]] &&
+                [entry[@"base"] isKindOfClass:[NSString class]]) {
+                [list addObject:entry];
+            }
+        }
+        if (list.count > 0) return list;
+    }
+    return LCNPGHProxyBuiltinList();
+}
+
+NSArray<NSDictionary *> *LCNPGitHubProxyList(void) {
+    NSDictionary *measured = nil;
+    id stored = LCNPGHProxyStored(@"speedResults");
+    if ([stored isKindOfClass:[NSDictionary class]]) measured = stored;
+    NSMutableArray<NSDictionary *> *list = [NSMutableArray array];
+    for (NSDictionary *entry in LCNPGHProxyRawList()) {
+        NSMutableDictionary *item = [entry mutableCopy];
+        NSDictionary *result = measured[entry[@"base"]];
+        BOOL has = [result isKindOfClass:[NSDictionary class]];
+        item[@"hasMeasured"] = @(has);
+        item[@"measuredOK"] = @(has && [result[@"ok"] boolValue]);
+        item[@"measuredSpeed"] =
+            has ? @([result[@"speed"] doubleValue]) : @0;
+        item[@"measuredLatency"] =
+            has ? @([result[@"latency"] doubleValue]) : @0;
+        [list addObject:item];
+    }
+    [list sortUsingComparator:^NSComparisonResult(
+        NSDictionary *a, NSDictionary *b) {
+        // 实测可达在前（速度快者在前），未测居中（公布速度），
+        // 实测不可达沉底。
+        NSInteger rankA = [a[@"measuredOK"] boolValue] ? 0
+            : ([a[@"hasMeasured"] boolValue] ? 2 : 1);
+        NSInteger rankB = [b[@"measuredOK"] boolValue] ? 0
+            : ([b[@"hasMeasured"] boolValue] ? 2 : 1);
+        if (rankA != rankB) return rankA < rankB
+            ? NSOrderedAscending : NSOrderedDescending;
+        double speedA = rankA == 0
+            ? [a[@"measuredSpeed"] doubleValue]
+            : [a[@"publishedSpeed"] doubleValue];
+        double speedB = rankB == 0
+            ? [b[@"measuredSpeed"] doubleValue]
+            : [b[@"publishedSpeed"] doubleValue];
+        if (speedA != speedB) return speedA > speedB
+            ? NSOrderedAscending : NSOrderedDescending;
+        double latA = rankA == 0
+            ? [a[@"measuredLatency"] doubleValue]
+            : [a[@"publishedLatency"] doubleValue];
+        double latB = rankB == 0
+            ? [b[@"measuredLatency"] doubleValue]
+            : [b[@"publishedLatency"] doubleValue];
+        if (latA <= 0) latA = 1e9;
+        if (latB <= 0) latB = 1e9;
+        return latA < latB ? NSOrderedAscending : NSOrderedDescending;
+    }];
+    return list;
+}
+
+NSString *LCNPGitHubProxyCurrentBase(void) {
+    NSArray<NSDictionary *> *list = LCNPGitHubProxyList();
+    if (list.count == 0) return nil;
+    if (!LCNPGitHubProxyAutoRotate()) {
+        NSString *selected = LCNPGHProxyStored(@"selectedBase");
+        if ([selected isKindOfClass:[NSString class]]) {
+            for (NSDictionary *entry in list) {
+                if ([entry[@"base"] isEqualToString:selected]) {
+                    return selected;
+                }
+            }
+        }
+    }
+    return list.firstObject[@"base"];
+}
+
+void LCNPGitHubProxyRefreshList(BOOL force,
+    void (^completion)(BOOL updated)) {
+    NSTimeInterval fetchedAt =
+        [LCNPGHProxyStored(@"listFetchedAt") doubleValue];
+    NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+    if (!force && fetchedAt > 0 && now - fetchedAt < 4 * 3600) {
+        if (completion != nil) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                completion(NO);
+            });
+        }
+        return;
+    }
+    // 先记时间防并发重复拉；拉失败 4 小时内不再重试，保留现有列表。
+    LCNPGHProxyStore(@"listFetchedAt", @(now));
+    NSURL *url = [NSURL URLWithString:LCNPGHProxyRemoteListURL];
+    NSMutableURLRequest *request =
+        [NSMutableURLRequest requestWithURL:url];
+    request.timeoutInterval = 15.0;
+    [request setValue:@"LC-iOSNative/1" forHTTPHeaderField:@"User-Agent"];
+    NSURLSessionConfiguration *config =
+        [NSURLSessionConfiguration ephemeralSessionConfiguration];
+    config.timeoutIntervalForRequest = 15.0;
+    NSURLSession *session =
+        [NSURLSession sessionWithConfiguration:config];
+    [[session dataTaskWithRequest:request
+        completionHandler:^(NSData *data, NSURLResponse *response,
+                            NSError *error) {
+        BOOL updated = NO;
+        @try {
+            NSInteger status =
+                [(NSHTTPURLResponse *)response statusCode];
+            id json = data.length > 0
+                ? [NSJSONSerialization JSONObjectWithData:data
+                                                  options:0 error:NULL]
+                : nil;
+            NSArray *mirrors = [json isKindOfClass:[NSDictionary class]]
+                ? json[@"mirrors"] : nil;
+            if (error == nil && status == 200 &&
+                [mirrors isKindOfClass:[NSArray class]]) {
+                NSMutableArray *list = [NSMutableArray array];
+                NSMutableSet *seen = [NSMutableSet set];
+                for (id entry in mirrors) {
+                    if (![entry isKindOfClass:[NSDictionary class]]) {
+                        continue;
+                    }
+                    if (![entry[@"status"] isEqualToString:@"ok"]) {
+                        continue;
+                    }
+                    NSString *base = entry[@"base"];
+                    if (![base isKindOfClass:[NSString class]] ||
+                        ![base hasPrefix:@"https://"] ||
+                        [seen containsObject:base]) {
+                        continue;
+                    }
+                    [seen addObject:base];
+                    NSString *label = entry[@"label"];
+                    if (![label isKindOfClass:[NSString class]] ||
+                        label.length == 0) {
+                        label = [NSURL URLWithString:base].host ?: base;
+                    }
+                    NSString *prefix = entry[@"pathPrefix"];
+                    if (![prefix isKindOfClass:[NSString class]] ||
+                        prefix.length == 0) {
+                        prefix = @"https://github.com";
+                    }
+                    [list addObject:@{
+                        @"base": base,
+                        @"label": label,
+                        @"pathPrefix": prefix,
+                        @"publishedSpeed":
+                            @([entry[@"speed"] doubleValue]),
+                        @"publishedLatency":
+                            @([entry[@"latency"] doubleValue]),
+                    }];
+                }
+                if (list.count > 0) {
+                    LCNPGHProxyStore(@"listCache", list);
+                    updated = YES;
+                }
+            }
+        } @catch (NSException *exception) {}
+        [session finishTasksAndInvalidate];
+        if (completion != nil) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                completion(updated);
+            });
+        }
+    }] resume];
+}
+
+/// 按代理拼接规则拼 URL：pathPrefix 带 scheme 用 base+完整原址，
+/// 不带 scheme 用 base+host+路径（raw 同规则保留原 host）。
+static NSString *LCNPGHProxyURLString(NSDictionary *entry,
+                                       NSString *canonical) {
+    NSString *base = entry[@"base"];
+    NSString *prefix = entry[@"pathPrefix"] ?: @"https://github.com";
+    if ([prefix containsString:@"://"]) {
+        return [base stringByAppendingString:canonical];
+    }
+    NSString *rest = canonical;
+    NSRange scheme = [rest rangeOfString:@"://"];
+    if (scheme.location != NSNotFound) {
+        rest = [rest substringFromIndex:
+            scheme.location + scheme.length];
+    }
+    return [base stringByAppendingString:rest];
+}
+
+/// 剥掉已知代理前缀还原原址（原地址本身已是代理链接时）。
+static NSString *LCNPGHProxyCanonical(NSString *original) {
+    NSString *canonical = original ?: @"";
+    NSMutableArray<NSString *> *bases = [NSMutableArray array];
+    for (NSDictionary *entry in LCNPGHProxyRawList()) {
+        [bases addObject:entry[@"base"]];
+    }
+    for (NSDictionary *entry in LCNPGHProxyBuiltinList()) {
+        if (![bases containsObject:entry[@"base"]]) {
+            [bases addObject:entry[@"base"]];
+        }
+    }
+    for (NSString *base in bases) {
+        if ([canonical hasPrefix:base]) {
+            canonical = [canonical substringFromIndex:base.length];
+            break;
+        }
+    }
+    if (canonical.length > 0 &&
+        ![canonical containsString:@"://"]) {
+        canonical = [@"https://" stringByAppendingString:canonical];
+    }
+    return canonical;
+}
+
+NSArray<NSString *> *LCNPGitHubProxyCandidateURLs(NSString *original) {
+    if (!LCNPGitHubProxyEnabled() || original.length == 0) return @[];
+    NSString *canonical = LCNPGHProxyCanonical(original);
+    NSURL *url = [NSURL URLWithString:canonical];
+    NSString *host = url.host.lowercaseString ?: @"";
+    if (![host isEqualToString:@"github.com"] &&
+        ![host isEqualToString:@"raw.githubusercontent.com"]) {
+        return @[];
+    }
+    NSArray<NSDictionary *> *list = LCNPGitHubProxyList();
+    NSMutableArray<NSDictionary *> *ordered =
+        [NSMutableArray arrayWithArray:list];
+    if (!LCNPGitHubProxyAutoRotate()) {
+        NSString *selected = LCNPGHProxyStored(@"selectedBase");
+        for (NSDictionary *entry in list) {
+            if ([entry[@"base"] isEqualToString:selected]) {
+                [ordered removeObject:entry];
+                [ordered insertObject:entry atIndex:0];
+                break;
+            }
+        }
+    }
+    NSMutableArray<NSString *> *candidates = [NSMutableArray array];
+    for (NSDictionary *entry in ordered) {
+        if (candidates.count >= 12) break;
+        // 实测不可达的不进计划（手动选中的即使不可达也保留首位）。
+        BOOL manualFirst = !LCNPGitHubProxyAutoRotate() &&
+            candidates.count == 0;
+        if ([entry[@"hasMeasured"] boolValue] &&
+            ![entry[@"measuredOK"] boolValue] && !manualFirst) {
+            continue;
+        }
+        NSString *candidate = LCNPGHProxyURLString(entry, canonical);
+        if (![candidates containsObject:candidate]) {
+            [candidates addObject:candidate];
+        }
+    }
+    if (candidates.count == 0) return @[];
+    // 直连原址最后兜底。
+    if (![candidates containsObject:canonical]) {
+        [candidates addObject:canonical];
+    }
+    return candidates;
+}
+
+#pragma mark GitHub 加速测速
+
+@interface LCNPGHProxyProbe : NSObject <NSURLSessionDataDelegate>
+@property (nonatomic, copy) void (^finish)(BOOL ok, double speedKBs,
+                                           double latencyMs);
+@property (nonatomic, strong) NSURLSession *session;
+@property (nonatomic, strong) NSURLSessionDataTask *task;
+@property (nonatomic, assign) NSTimeInterval startedAt;
+@property (nonatomic, assign) NSTimeInterval firstByteAt;
+@property (nonatomic, assign) long long received;
+@property (nonatomic, assign) BOOL done;
+- (void)startWithURL:(NSURL *)url;
+@end
+
+@implementation LCNPGHProxyProbe
+- (void)startWithURL:(NSURL *)url {
+    NSMutableURLRequest *request =
+        [NSMutableURLRequest requestWithURL:url];
+    request.timeoutInterval = 10.0;
+    [request setValue:@"bytes=0-524287" forHTTPHeaderField:@"Range"];
+    [request setValue:@"LC-iOSNative/1" forHTTPHeaderField:@"User-Agent"];
+    NSURLSessionConfiguration *config =
+        [NSURLSessionConfiguration ephemeralSessionConfiguration];
+    config.timeoutIntervalForRequest = 10.0;
+    config.HTTPMaximumConnectionsPerHost = 1;
+    self.session = [NSURLSession sessionWithConfiguration:config
+                                                 delegate:self
+                                            delegateQueue:nil];
+    self.startedAt = [NSDate date].timeIntervalSince1970;
+    self.task = [self.session dataTaskWithRequest:request];
+    [self.task resume];
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+        (int64_t)(10.0 * NSEC_PER_SEC)),
+        dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        [weakSelf completeWithOK:weakSelf.received >= 65536];
+    });
+}
+- (void)completeWithOK:(BOOL)ok {
+    @synchronized (self) {
+        if (self.done) return;
+        self.done = YES;
+    }
+    NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+    double elapsed = MAX(0.05, now - self.startedAt);
+    double speed = ok ? (double)self.received / 1024.0 / elapsed : 0;
+    double latency = self.firstByteAt > 0
+        ? (self.firstByteAt - self.startedAt) * 1000.0 : 0;
+    [self.task cancel];
+    [self.session invalidateAndCancel];
+    void (^finish)(BOOL, double, double) = self.finish;
+    self.finish = nil;
+    if (finish != nil) finish(ok, speed, latency);
+}
+- (void)URLSession:(NSURLSession *)session
+          dataTask:(NSURLSessionDataTask *)dataTask
+didReceiveResponse:(NSURLResponse *)response
+ completionHandler:(void (^)(NSURLSessionResponseDisposition))handler {
+    NSInteger status = [(NSHTTPURLResponse *)response statusCode];
+    if (status != 200 && status != 206) {
+        handler(NSURLSessionResponseCancel);
+        [self completeWithOK:NO];
+        return;
+    }
+    handler(NSURLSessionResponseAllow);
+}
+- (void)URLSession:(NSURLSession *)session
+          dataTask:(NSURLSessionDataTask *)dataTask
+    didReceiveData:(NSData *)data {
+    if (self.firstByteAt == 0) {
+        self.firstByteAt = [NSDate date].timeIntervalSince1970;
+    }
+    self.received += (long long)data.length;
+    if (self.received >= 524288) [self completeWithOK:YES];
+}
+- (void)URLSession:(NSURLSession *)session
+              task:(NSURLSessionTask *)task
+didCompleteWithError:(NSError *)error {
+    if (self.done) return;
+    [self completeWithOK:error == nil && self.received >= 65536];
+}
+@end
+
+static BOOL LCNPGHProxyTesting = NO;
+BOOL LCNPGitHubProxySpeedTesting(void) { return LCNPGHProxyTesting; }
+
+void LCNPGitHubProxySpeedTest(
+    void (^progress)(NSInteger done, NSInteger total),
+    void (^completion)(void)) {
+    if (LCNPGHProxyTesting) {
+        if (completion != nil) {
+            dispatch_async(dispatch_get_main_queue(), ^{ completion(); });
+        }
+        return;
+    }
+    LCNPGHProxyTesting = YES;
+    LCNPGitHubProxyRefreshList(NO, ^(BOOL updated) {
+        NSArray<NSDictionary *> *list = LCNPGitHubProxyList();
+        NSInteger total = MIN((NSInteger)list.count, 40);
+        if (total == 0) {
+            LCNPGHProxyTesting = NO;
+            if (completion != nil) completion();
+            return;
+        }
+        NSMutableDictionary *results = [NSMutableDictionary dictionary];
+        id stored = LCNPGHProxyStored(@"speedResults");
+        if ([stored isKindOfClass:[NSDictionary class]]) {
+            [results addEntriesFromDictionary:stored];
+        }
+        __block NSInteger index = 0;
+        __block void (^next)(void) = nil;
+        __weak __block void (^weakNext)(void) = nil;
+        next = ^{
+            if (index >= total) {
+                LCNPGHProxyStore(@"speedResults", results);
+                LCNPGHProxyTesting = NO;
+                if (completion != nil) {
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        completion();
+                    });
+                }
+                return;
+            }
+            NSDictionary *entry = list[index];
+            NSString *probeURL = LCNPGHProxyURLString(
+                entry, LCNPGHProxyProbeOriginalURL);
+            LCNPGHProxyProbe *probe = [[LCNPGHProxyProbe alloc] init];
+            // 探针须活到回调：finish 块自引用保活，回调后释放。
+            __block LCNPGHProxyProbe *held = probe;
+            probe.finish = ^(BOOL ok, double speed, double latency) {
+                results[entry[@"base"]] = @{
+                    @"ok": @(ok),
+                    @"speed": @(speed),
+                    @"latency": @(latency),
+                    @"at": @([NSDate date].timeIntervalSince1970),
+                };
+                LCNPGHProxyStore(@"speedResults", results);
+                index += 1;
+                if (progress != nil) {
+                    NSInteger done = index;
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        progress(done, total);
+                    });
+                }
+                held = nil;
+                if (weakNext != nil) weakNext();
+            };
+            [probe startWithURL:[NSURL URLWithString:probeURL]];
+        };
+        weakNext = next;
+        next();
+    });
+}

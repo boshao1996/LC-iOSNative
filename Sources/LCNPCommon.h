@@ -383,4 +383,39 @@ CGFloat LCNPStyleTransparency(void);
 CGFloat LCNPStyleCorner(CGFloat radius);
 UIVisualEffectView *LCNPStyleGlass(UIVisualEffectView *view);
 
+
+#pragma mark - GitHub 加速（代理列表/测速/候选，设置与下载共用）
+
+/// GitHub 加速开关（默认开）：只对 github.com /
+/// raw.githubusercontent.com 的下载生效，其他链接直连。
+BOOL LCNPGitHubProxyEnabled(void);
+void LCNPGitHubProxySetEnabled(BOOL enabled);
+/// 自动轮换（默认开）：按测速顺序用代理，失败或速度低于
+/// 200 KB/s 自动换下一个，最后直连。手动选代理后自动关。
+BOOL LCNPGitHubProxyAutoRotate(void);
+void LCNPGitHubProxySetAutoRotate(BOOL autoRotate);
+/// 代理列表（远程列表缓存优先、无缓存用内置兜底），已排序：
+/// 实测可达按速度降序在前，未测按公布速度，实测不可达沉底。
+/// 每项键：base/label/pathPrefix/publishedSpeed(MB/s)/
+/// publishedLatency(ms)/measuredSpeed(KB/s)/measuredLatency(ms)/
+/// hasMeasured/measuredOK。
+NSArray<NSDictionary *> *LCNPGitHubProxyList(void);
+/// 当前代理 base（自动轮换取排序第一，手动取所选），无则 nil。
+NSString *_Nullable LCNPGitHubProxyCurrentBase(void);
+/// 手动选代理：记住选择并关自动轮换。
+void LCNPGitHubProxySelectBase(NSString *base);
+/// 刷新远程镜像列表（4 小时内不重复拉，force 除外）；
+/// 拉失败保留现有列表。completion 在主线程，带是否更新。
+void LCNPGitHubProxyRefreshList(BOOL force,
+    void (^_Nullable completion)(BOOL updated));
+/// 逐个测速全部代理（Range 探针自家 Release 包，封顶 512KB），
+/// 结果落盘并重排；progress(done,total) 与 completion 在主线程。
+void LCNPGitHubProxySpeedTest(
+    void (^_Nullable progress)(NSInteger done, NSInteger total),
+    void (^_Nullable completion)(void));
+BOOL LCNPGitHubProxySpeedTesting(void);
+/// 下载候选计划：代理（当前/排序顺序，封顶 12 个）+ 直连原址
+/// 最后。非 GitHub/raw 地址或加速关闭返回空（调用方直连）。
+NSArray<NSString *> *LCNPGitHubProxyCandidateURLs(NSString *original);
+
 NS_ASSUME_NONNULL_END

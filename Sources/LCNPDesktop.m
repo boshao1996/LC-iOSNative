@@ -2184,7 +2184,8 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
             @"• 外观统一打理，深浅背景液态玻璃清透。\n"
             @"• 多任务管理添新，切换卡双式任选。\n"
             @"• 进应用过渡添淡入淡出，过渡自然更顺眼。\n"
-            @"• Dock 收起四菜单归桌面末席，竖列齿轮暂隐更清爽。\n";
+            @"• Dock 收起四菜单归桌面末席，竖列齿轮暂隐更清爽。\n"
+            @"• GitHub 加速添代理轮换，下载择快而行。\n";
         NSString *floatingText =
             @"按钮说明：\n"
             @"• 单击：展开竖列，点首页回桌面。\n"

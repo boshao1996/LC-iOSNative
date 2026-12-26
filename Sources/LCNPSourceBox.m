@@ -2185,6 +2185,7 @@ static const void *LCNPSBEngineQueueKey = &LCNPSBEngineQueueKey;
     job[@"retryCount"] = @0;
     [job removeObjectForKey:@"mirrorIndex"];
     [job removeObjectForKey:@"mirrorURLString"];
+    [job removeObjectForKey:@"proxyPlan"];
     [job removeObjectForKey:@"finalURLString"];
     [job removeObjectForKey:@"finalURLFallbackUsed"];
     [job removeObjectForKey:@"segmentRetryNotBefore"];
@@ -2636,45 +2637,22 @@ static const void *LCNPSBEngineQueueKey = &LCNPSBEngineQueueKey;
 }
 
 
-// 没魔法时境外直连常停在 0%/超时：GitHub 系地址失败后自动
-// 换代理前缀镜像重试（gh-proxy 与内置 AltGallery 源同款），
+// GitHub 加速：github/raw 下载先走代理（远程镜像列表+内置
+// 兜底、测速排序），失败或过慢逐个轮换，最后直连原址；
 // 已下分段保留、探活核总大小/ETag 后断点续传，只补缺口。
-// 非 GitHub 地址没有通用镜像，不乱套前缀。
 - (NSArray<NSString *> *)mirrorCandidateURLStringsForJob:(NSDictionary *)job {
-    NSString *original = LCNPSBString(job[@"urlString"]) ?: @"";
-    NSString *canonical = original;
-    for (NSString *prefix in @[@"https://gh-proxy.com/",
-                               @"https://ghfast.top/",
-                               @"https://mirror.ghproxy.com/"]) {
-        if ([canonical hasPrefix:prefix]) {
-            canonical = [canonical substringFromIndex:prefix.length];
-            break;
-        }
+    // GitHub 加速计划快照：任务开下时定下代理顺序（当前/测速
+    // 排序，封顶 12 个）+ 直连最后，下载中途改设置不影响已
+    // 开始的任务。无快照（旧任务）现算一份。只对 github.com /
+    // raw.githubusercontent.com 生效，加速关或非 GitHub 地址
+    // 返回空、直连原址。
+    id plan = job[@"proxyPlan"];
+    if ([plan isKindOfClass:[NSArray class]] &&
+        [(NSArray *)plan count] > 0) {
+        return plan;
     }
-    NSURL *url = [NSURL URLWithString:canonical];
-    NSString *host = url.host.lowercaseString ?: @"";
-    BOOL githubHost = [host isEqualToString:@"github.com"] ||
-        [host isEqualToString:@"raw.githubusercontent.com"] ||
-        [host isEqualToString:@"objects.githubusercontent.com"] ||
-        [host isEqualToString:@"codeload.github.com"] ||
-        [host hasSuffix:@".githubusercontent.com"];
-    if (!githubHost || canonical.length == 0) return @[];
-    NSMutableArray<NSString *> *candidates = [NSMutableArray array];
-    // 原地址本身已是代理时，先试直连再试另一镜像；直连原址
-    // 则依次试两个镜像。当前正在用的地址不重复试。
-    if (![canonical isEqualToString:original]) {
-        [candidates addObject:canonical];
-    }
-    for (NSString *prefix in @[@"https://gh-proxy.com/",
-                               @"https://ghfast.top/",
-                               @"https://mirror.ghproxy.com/"]) {
-        NSString *candidate = [prefix stringByAppendingString:canonical];
-        if (![candidate isEqualToString:original] &&
-            ![candidates containsObject:candidate]) {
-            [candidates addObject:candidate];
-        }
-    }
-    return candidates;
+    return LCNPGitHubProxyCandidateURLs(
+        LCNPSBString(job[@"urlString"]) ?: @"");
 }
 
 /// 失败换镜像：还有候选就排队重试并返回 YES。reason 是给
@@ -2708,7 +2686,7 @@ static const void *LCNPSBEngineQueueKey = &LCNPSBEngineQueueKey;
     job[@"state"] = @"queued";
     job[@"stateChangedAt"] = @([NSDate date].timeIntervalSince1970);
     job[@"errorMessage"] = [NSString stringWithFormat:
-        @"%@，正在换镜像重试（已下进度保留，断点续传）",
+        @"%@，正在换代理重试（已下进度保留，断点续传）",
         reason.length > 0 ? reason : @"下载失败"];
     [self saveJobs];
     LCNPSBPostChanged();
@@ -2738,6 +2716,20 @@ static const void *LCNPSBEngineQueueKey = &LCNPSBEngineQueueKey;
         [self pumpQueue];
         return;
     }
+    // GitHub 加速：新开下（无当前代理）先定计划快照，首选
+    // 当前代理开下；续传/换代理后 mirrorURLString 已有值，
+    // 不重排。远程列表顺带后台刷新（4 小时内不重复拉）。
+    if (LCNPSBString(job[@"mirrorURLString"]).length == 0 &&
+        job[@"mirrorIndex"] == nil) {
+        NSArray<NSString *> *plan =
+            [self mirrorCandidateURLStringsForJob:job];
+        if (plan.count > 0) {
+            job[@"proxyPlan"] = plan;
+            job[@"mirrorURLString"] = plan.firstObject;
+            job[@"mirrorIndex"] = @1;
+            LCNPGitHubProxyRefreshList(NO, nil);
+        }
+    }
     NSURL *url = [NSURL URLWithString:
         LCNPSBString(job[@"mirrorURLString"]) ?:
         LCNPSBString(job[@"urlString"]) ?: @""];
@@ -2751,9 +2743,9 @@ static const void *LCNPSBEngineQueueKey = &LCNPSBEngineQueueKey;
     }
     job[@"state"] = @"preparing";
     job[@"stateChangedAt"] = @([NSDate date].timeIntervalSince1970);
-    // 换镜像重试的提示留着，用户知道为什么还停在 0%；
+    // 换代理重试的提示留着，用户知道为什么还停在 0%；
     // 普通开始清掉旧错误。
-    if (![[job[@"errorMessage"] description] containsString:@"换镜像"]) {
+    if (![[job[@"errorMessage"] description] containsString:@"换代理"]) {
         [job removeObjectForKey:@"errorMessage"];
     }
     [self saveJobs];
@@ -3354,6 +3346,7 @@ static const void *LCNPSBEngineQueueKey = &LCNPSBEngineQueueKey;
     [target removeObjectForKey:@"finalURLFallbackUsed"];
     [target removeObjectForKey:@"mirrorIndex"];
     [target removeObjectForKey:@"mirrorURLString"];
+    [target removeObjectForKey:@"proxyPlan"];
     [target removeObjectForKey:@"retryProgressBytes"];
     [target removeObjectForKey:@"retryNotBefore"];
     [target removeObjectForKey:@"segmentRetryNotBefore"];
@@ -3977,6 +3970,32 @@ didReceiveResponse:(NSURLResponse *)response
             job[@"stateChangedAt"] = @(now);
             [self maybeAdaptConcurrencyForJob:job now:now
                                         bytes:bytes speed:speed];
+            // GitHub 加速自动轮换：代理速度持续低于 200 KB/s
+            // 满 6 秒换下一个（手动选代理不自动换；已是直连
+            // 兜底或快下完不换）。已下分段保留，断点续传。
+            NSArray *proxyPlan = job[@"proxyPlan"];
+            long long totalBytes = [job[@"totalBytes"] longLongValue];
+            if (LCNPGitHubProxyEnabled() &&
+                LCNPGitHubProxyAutoRotate() &&
+                [proxyPlan isKindOfClass:[NSArray class]] &&
+                [job[@"mirrorIndex"] integerValue] <
+                    (NSInteger)proxyPlan.count &&
+                totalBytes > 0 &&
+                totalBytes - bytes > 2LL * 1024 * 1024 &&
+                speed > 0 && speed < 200.0 * 1024.0) {
+                NSTimeInterval slowSince =
+                    [sample[@"slowSince"] doubleValue];
+                if (slowSince <= 0) {
+                    sample[@"slowSince"] = @(now);
+                } else if (now - slowSince >= 6.0) {
+                    [sample removeObjectForKey:@"slowSince"];
+                    [self tryNextMirrorForJob:job
+                        reason:@"代理速度低于 200 KB/s"];
+                    return;
+                }
+            } else {
+                [sample removeObjectForKey:@"slowSince"];
+            }
         }
         // 进度快照节流发布：最多约 4 次/秒，不每块全量拷贝；
         // 界面刷新本身也经 notifyChangedSoon 节流到 0.35 秒，

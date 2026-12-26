@@ -1950,6 +1950,165 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
 @end
 
 
+
+#pragma mark - GitHub 代理（加速列表/测速/手动选）
+
+/// 当前代理副标题：域名 · 实测速度/延迟（未测速只显域名）。
+static NSString *LCNPGitHubProxyCurrentDetail(void) {
+    if (!LCNPGitHubProxyEnabled()) return @"已关闭，GitHub 下载直连";
+    NSString *current = LCNPGitHubProxyCurrentBase();
+    for (NSDictionary *entry in LCNPGitHubProxyList()) {
+        if (![entry[@"base"] isEqualToString:current]) continue;
+        if ([entry[@"hasMeasured"] boolValue] &&
+            [entry[@"measuredOK"] boolValue]) {
+            return [NSString stringWithFormat:@"%@ · %.0f KB/s · %.0f ms",
+                entry[@"label"],
+                [entry[@"measuredSpeed"] doubleValue],
+                [entry[@"measuredLatency"] doubleValue]];
+        }
+        return [NSString stringWithFormat:@"%@ · 未测速",
+            entry[@"label"]];
+    }
+    return @"点按查看代理列表";
+}
+
+@interface LCNPGitHubProxyViewController : UITableViewController
+@property (nonatomic, strong) NSArray<NSDictionary *> *proxies;
+@end
+
+@implementation LCNPGitHubProxyViewController
+
+- (instancetype)init {
+    return [super initWithStyle:UITableViewStyleInsetGrouped];
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    LCNPApplyNativeTableStyle(self, @"GitHub 代理");
+    [self lcnp_installEdgeSwipeBackWithTarget:nil action:NULL];
+    UIBarButtonItem *test = [[UIBarButtonItem alloc]
+        initWithTitle:@"测速" style:UIBarButtonItemStylePlain
+               target:self action:@selector(handleSpeedTest)];
+    self.navigationItem.rightBarButtonItem = test;
+    self.proxies = LCNPGitHubProxyList();
+    __weak typeof(self) weakSelf = self;
+    LCNPGitHubProxyRefreshList(NO, ^(BOOL updated) {
+        if (!updated) return;
+        weakSelf.proxies = LCNPGitHubProxyList();
+        [weakSelf.tableView reloadData];
+    });
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    self.proxies = LCNPGitHubProxyList();
+    [self.tableView reloadData];
+}
+
+- (void)handleSpeedTest {
+    if (LCNPGitHubProxySpeedTesting()) return;
+    __weak typeof(self) weakSelf = self;
+    self.navigationItem.rightBarButtonItem.title = @"测速中…";
+    self.navigationItem.rightBarButtonItem.enabled = NO;
+    LCNPGitHubProxySpeedTest(
+        ^(NSInteger done, NSInteger total) {
+            weakSelf.navigationItem.rightBarButtonItem.title =
+                [NSString stringWithFormat:@"测速 %ld/%ld",
+                    (long)done, (long)total];
+            weakSelf.proxies = LCNPGitHubProxyList();
+            [weakSelf.tableView reloadData];
+        },
+        ^{
+            weakSelf.navigationItem.rightBarButtonItem.title = @"测速";
+            weakSelf.navigationItem.rightBarButtonItem.enabled = YES;
+            weakSelf.proxies = LCNPGitHubProxyList();
+            [weakSelf.tableView reloadData];
+        });
+}
+
+- (void)handleAutoRotate:(UISwitch *)sender {
+    LCNPGitHubProxySetAutoRotate(sender.on);
+    self.proxies = LCNPGitHubProxyList();
+    [self.tableView reloadData];
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
+    return 2;
+}
+
+- (NSString *)tableView:(UITableView *)tableView
+titleForFooterInSection:(NSInteger)section {
+    if (section == 0) {
+        return @"手动选择代理后，自动轮换会关闭。下载失败或速度"
+               @"低于 200 KB/s 时，按测速顺序自动换下一个，"
+               @"最后直连。只对 GitHub 下载生效。";
+    }
+    return nil;
+}
+
+- (NSInteger)tableView:(UITableView *)tableView
+ numberOfRowsInSection:(NSInteger)section {
+    return section == 0 ? 1 : (NSInteger)self.proxies.count;
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView
+         cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    UITableViewCell *cell = LCNPCell(tableView, @"LCNPGHProxyCell",
+                                     UITableViewCellStyleSubtitle);
+    cell.accessoryView = nil;
+    cell.accessoryType = UITableViewCellAccessoryNone;
+    if (indexPath.section == 0) {
+        LCNPConfigureNativeCell(cell,
+            LCNPSymbolSquareImage(@"arrow.triangle.2.circlepath",
+                [UIColor systemGreenColor]),
+            @"自动轮换", nil);
+        UISwitch *toggle = [[UISwitch alloc] init];
+        toggle.on = LCNPGitHubProxyAutoRotate();
+        [toggle addTarget:self action:@selector(handleAutoRotate:)
+            forControlEvents:UIControlEventValueChanged];
+        cell.accessoryView = toggle;
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        return cell;
+    }
+    NSDictionary *entry = self.proxies[indexPath.row];
+    NSString *detail = nil;
+    if ([entry[@"hasMeasured"] boolValue]) {
+        detail = [entry[@"measuredOK"] boolValue]
+            ? [NSString stringWithFormat:@"%.0f KB/s · %.0f ms",
+                [entry[@"measuredSpeed"] doubleValue],
+                [entry[@"measuredLatency"] doubleValue]]
+            : @"暂不可用";
+    } else if ([entry[@"publishedSpeed"] doubleValue] > 0) {
+        detail = [NSString stringWithFormat:@"公布 %.1f MB/s · 未测速",
+            [entry[@"publishedSpeed"] doubleValue]];
+    } else {
+        detail = @"未测速";
+    }
+    LCNPConfigureNativeCell(cell,
+        LCNPSymbolSquareImage(@"network",
+            [UIColor systemBlueColor]),
+        entry[@"label"], detail);
+    cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+    if ([entry[@"base"] isEqualToString:
+            LCNPGitHubProxyCurrentBase()]) {
+        cell.accessoryType = UITableViewCellAccessoryCheckmark;
+    }
+    return cell;
+}
+
+- (void)tableView:(UITableView *)tableView
+didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    if (indexPath.section != 1) return;
+    NSDictionary *entry = self.proxies[indexPath.row];
+    // 手动选代理：记住选择，自动轮换随之关闭。
+    LCNPGitHubProxySelectBase(entry[@"base"]);
+    self.proxies = LCNPGitHubProxyList();
+    [self.tableView reloadData];
+}
+
+@end
+
 #pragma mark - 外观设置（主题与深浅）
 
 
@@ -2186,6 +2345,8 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
 
 
 @interface LCNPSettingsViewController (LCNPMergedNativeSettings)
+- (NSUserDefaults *)defaultsForStore:(NSString *)store;
+- (void)setValue:(id)value forRow:(NSDictionary *)row;
 - (NSArray<NSDictionary *> *)nativeSections;
 - (void)refreshCacheSize;
 - (void)confirmClearCache;
@@ -2512,6 +2673,11 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     } @catch (NSException *exception) {}
 }
 
+- (void)handleGitHubProxySwitch:(UISwitch *)sender {
+    LCNPGitHubProxySetEnabled(sender.on);
+    [self.tableView reloadData];
+}
+
 - (void)handleKeepAliveLongPress:
     (UILongPressGestureRecognizer *)gesture {
     if (gesture.state != UIGestureRecognizerStateBegan) return;
@@ -2546,6 +2712,12 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [self refreshCacheSize];
     // 证书区：进原生设置子页即读宿主证书状态与到期时间。
     [self refreshCertificateStatus];
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    // 子页返回刷新副标题（当前代理/壁纸/布局等状态行）。
+    [self.tableView reloadData];
 }
 
 - (void)handleBackToDesktop {
@@ -2664,9 +2836,11 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
         return [NSIndexPath indexPathForRow:row inSection:map[section]];
     }
     // 主页 0 功能开关（悬浮球/进应用动画/多任务管理/
-    // 高级设置/后台保活/Dock/搜索/隐藏应用）/ 1 外观
+    // 高级设置/后台保活/Dock/搜索/GitHub加速/当前代理/
+    // 隐藏应用）/ 1 外观
     // （外观设置/壁纸与背景/桌面布局/布局密度）/ 2 关于更新
-    // （更新行在前、关于三行在后）。主页不再单独
+    // （LC 原生界面/插件介绍在前、更新行在中间、
+    // 反馈Bug联系VX 最后）。主页不再单独
     // 高级设置/关于分区。
     if (indexPath.section == 0) {
         if (indexPath.row == 2) {
@@ -2675,19 +2849,31 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
         if (indexPath.row == 3) {
             return [NSIndexPath indexPathForRow:0 inSection:9];
         }
+        // GitHub 加速/当前代理两行映射旧区号 10（隐藏应用前）。
+        if (indexPath.row == 7 || indexPath.row == 8) {
+            return [NSIndexPath indexPathForRow:indexPath.row - 7
+                                      inSection:10];
+        }
         // 高级设置插入后，开关/隐藏应用行回旧行号 3-6。
         NSInteger row = indexPath.row > 3
             ? indexPath.row - 1 : indexPath.row;
+        if (indexPath.row == 9) row = 6;
         return [NSIndexPath indexPathForRow:row inSection:0];
     }
     if (indexPath.section == 2) {
+        // 关于更新行序：LC 原生界面、插件介绍（旧区号 8
+        // 前两行）排最上，更新行（旧区号 7）在中间，
+        // 反馈Bug联系VX（旧区号 8 末行）保持最后。
         NSInteger updateCount = (NSInteger)[self updateRows].count;
-        if (indexPath.row < updateCount) {
+        if (indexPath.row < 2) {
             return [NSIndexPath indexPathForRow:indexPath.row
+                                      inSection:8];
+        }
+        if (indexPath.row < 2 + updateCount) {
+            return [NSIndexPath indexPathForRow:indexPath.row - 2
                                       inSection:7];
         }
-        return [NSIndexPath indexPathForRow:indexPath.row - updateCount
-                                  inSection:8];
+        return [NSIndexPath indexPathForRow:2 inSection:8];
     }
     static const NSInteger map[] = {0, 1};
     NSInteger section = indexPath.section;
@@ -2758,11 +2944,11 @@ titleForFooterInSection:(NSInteger)section {
     if (section == 0) {
         // 悬浮球 + 进应用动画 + 多任务管理 + 高级设置
         // （均不单独分区）+ 后台保活/Dock/搜索整行开关
-        // + 隐藏应用说明（最下）。
-        return 8;
+        // + GitHub 加速/当前代理 + 隐藏应用说明（最下）。
+        return 10;
     }
     if (section == 1) return 4;
-    // 关于更新：更新行 + 关于三行（LC 原生界面/插件介绍/反馈）。
+    // 关于更新：LC 原生界面/插件介绍 + 更新行 + 反馈Bug联系VX。
     return (NSInteger)[self updateRows].count + 3;
 }
 
@@ -2812,6 +2998,31 @@ titleForFooterInSection:(NSInteger)section {
                 [UIColor systemGrayColor]),
             @"隐藏应用", @"长按隐藏、双击数量行解锁的说明");
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        return cell;
+    }
+    if (indexPath.section == 10) {
+        // GitHub 加速开关 + 当前代理（点按进代理列表测速/手动选）。
+        if (indexPath.row == 0) {
+            LCNPConfigureNativeCell(cell,
+                LCNPSymbolSquareImage(@"bolt.fill",
+                    [UIColor systemOrangeColor]),
+                @"GitHub 加速",
+                @"GitHub 下载走代理，失败自动换下一个");
+            UISwitch *toggle = [[UISwitch alloc] init];
+            toggle.on = LCNPGitHubProxyEnabled();
+            [toggle addTarget:self
+                       action:@selector(handleGitHubProxySwitch:)
+                forControlEvents:UIControlEventValueChanged];
+            cell.accessoryView = toggle;
+            cell.selectionStyle = UITableViewCellSelectionStyleNone;
+            return cell;
+        }
+        LCNPConfigureNativeCell(cell,
+            LCNPSymbolSquareImage(@"network",
+                [UIColor systemBlueColor]),
+            @"当前代理", LCNPGitHubProxyCurrentDetail());
+        cell.accessoryType =
+            UITableViewCellAccessoryDisclosureIndicator;
         return cell;
     }
     if (indexPath.section == 1) {
@@ -3130,6 +3341,15 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
                     @"「严格隐藏模式」在「高级设置」「杂项」区，"
                     @"只作用于 LC 原生界面；插件桌面隐藏应用本就"
                     @"不显示，双击数量行验证入口不受它影响。");
+            }
+            return;
+        }
+        if (indexPath.section == 10) {
+            if (indexPath.row == 1) {
+                LCNPGitHubProxyViewController *proxy =
+                    [[LCNPGitHubProxyViewController alloc] init];
+                [self.navigationController pushViewController:proxy
+                                                     animated:YES];
             }
             return;
         }
