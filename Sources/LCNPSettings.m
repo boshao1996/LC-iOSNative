@@ -1683,7 +1683,7 @@ didCompleteWithError:(NSError *)error {
 @interface LCNPAppearanceSettingsViewController : UITableViewController
 @end
 
-/// 原生设置子页：宿主原生项（多任务/杂项/证书/JIT/存储）
+/// 高级设置子页：宿主原生项（免 JIT 模式/多任务/杂项/JIT/存储）
 /// 集中放这里，不直接平铺在设置主页。继承设置页复用同一套
 /// 行定义与处理逻辑，数据与宿主同一套，不另建存储。
 @interface LCNPNativeSettingsViewController : LCNPSettingsViewController
@@ -1702,6 +1702,12 @@ didCompleteWithError:(NSError *)error {
 
 /// 数据管理子页：清理未用数据文件夹（与宿主同一套数据目录），
 /// 应用组位置说明。不再弹回 LC 原生设置。
+@interface LCNPJITLessDiagnoseViewController : UITableViewController
+@property (nonatomic, strong) NSMutableArray<NSArray *> *infoRows;
+@property (nonatomic, strong) NSMutableArray<NSArray *> *certRows;
+@property (nonatomic, assign) BOOL testing;
+@end
+
 @interface LCNPDataManageViewController : UITableViewController
 @property (nonatomic, strong) NSArray<NSDictionary *> *unusedFolders;
 @property (nonatomic, assign) BOOL loading;
@@ -2149,6 +2155,8 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
 - (void)refreshCertificateStatus;
 - (void)beginCertificateImport;
 - (void)confirmRemoveCertificate;
+- (void)refreshCertificateFromSideStore;
+- (void)openJITLessDiagnose;
 - (NSUserDefaults *)lcnp_appGroupDefaults;
 - (NSString *)lcnp_jitEnablerName:(NSInteger)type;
 - (void)chooseJITEnabler;
@@ -2218,6 +2226,232 @@ static NSDate *LCNPParseCertificateExpiry(SecCertificateRef cert) {
     }
     return times.count >= 2 ? times[1] : nil;
 }
+
+
+#pragma mark - 免 JIT 模式诊断（照原生字段，宿主同一套数据）
+
+@implementation LCNPJITLessDiagnoseViewController
+
+- (instancetype)init {
+    return [super initWithStyle:UITableViewStyleInsetGrouped];
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"免 JIT 模式诊断";
+    self.navigationItem.rightBarButtonItem =
+        [[UIBarButtonItem alloc]
+            initWithBarButtonSystemItem:UIBarButtonSystemItemRefresh
+                                 target:self
+                                 action:@selector(reloadDiagnose)];
+    [self reloadDiagnose];
+}
+
+- (id)lcnp_hostValue:(NSString *)className selector:(NSString *)name {
+    @try {
+        Class cls = NSClassFromString(className);
+        SEL sel = NSSelectorFromString(name);
+        if (LCNPClassMethodSignatureMatches(cls, sel, "@@:")) {
+            return ((id (*)(id, SEL))objc_msgSend)((id)cls, sel);
+        }
+    } @catch (NSException *exception) {}
+    return nil;
+}
+
+- (void)reloadDiagnose {
+    NSString *bundleId = [NSBundle mainBundle].bundleIdentifier
+        ?: @"未知";
+    NSString *groupId = [self lcnp_hostValue:@"LCSharedUtils"
+                                    selector:@"appGroupID"];
+    BOOL groupAccessible =
+        [self lcnp_hostValue:@"LCSharedUtils"
+                    selector:@"appGroupPath"] != nil;
+    NSString *storeName = [self lcnp_hostValue:@"LCUtils"
+                                      selector:@"getStoreName"]
+        ?: @"未知";
+    NSString *teamId = [self lcnp_hostValue:@"LCSharedUtils"
+                                   selector:@"teamIdentifier"];
+    NSData *certData = [self lcnp_hostValue:@"LCUtils"
+                                   selector:@"certificateData"];
+    NSString *password = [self lcnp_hostValue:@"LCSharedUtils"
+                                     selector:@"certificatePassword"];
+    id updateDate = [[LCNPEnv pluginDefaults]
+        objectForKey:@"LCCertificateUpdateDate"];
+    NSString *updateText = @"未知";
+    if ([updateDate isKindOfClass:[NSDate class]]) {
+        NSDateFormatter *formatter = [[NSDateFormatter alloc] init];
+        formatter.dateStyle = NSDateFormatterShortStyle;
+        formatter.timeStyle = NSDateFormatterMediumStyle;
+        updateText = [formatter stringFromDate:updateDate];
+    }
+    self.infoRows = [NSMutableArray arrayWithArray:@[
+        @[@"Bundle ID", bundleId, @(-1)],
+        @[@"应用组 ID", groupId.length > 0 ? groupId : @"未知",
+          @(groupId.length > 0 ? 1 : 0)],
+        @[@"应用组可访问", groupAccessible ? @"是" : @"否",
+          @(groupAccessible ? 1 : 0)],
+        @[@"商店", storeName, @(-1)],
+    ]];
+    self.certRows = [NSMutableArray arrayWithArray:@[
+        @[@"证书数据", certData.length > 0 ? @"有" : @"无",
+          @(certData.length > 0 ? 1 : 0)],
+        @[@"证书密码", password != nil ? @"有" : @"无",
+          @(password != nil ? 1 : 0)],
+        @[@"证书更新时间", updateText,
+          @([updateDate isKindOfClass:[NSDate class]] ? 1 : 0)],
+        @[@"证书 Team ID", @"检查中…", @(-1)],
+        @[@"证书状态", @"检查中…", @(-1)],
+        @[@"证书有效期至", @"未知", @(-1)],
+    ]];
+    [self.tableView reloadData];
+    if (certData.length == 0) {
+        self.certRows[3] = @[@"证书 Team ID", @"未知", @(0)];
+        self.certRows[4] = @[@"证书状态", @"未知", @(0)];
+        [self.tableView reloadData];
+        return;
+    }
+    // 宿主 validateCertificate：状态/到期/OU 与原生诊断同一接口。
+    __weak typeof(self) weakSelf = self;
+    @try {
+        Class utils = NSClassFromString(@"LCUtils");
+        SEL sel = NSSelectorFromString(
+            @"validateCertificateWithCompletionHandler:");
+        if (![utils respondsToSelector:sel]) return;
+        void (^handler)(int, NSDate *, NSString *, NSError *) =
+            ^(int status, NSDate *expiry, NSString *ou,
+              NSError *error) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                __strong typeof(weakSelf) strongSelf = weakSelf;
+                if (strongSelf == nil) return;
+                BOOL teamOK = ou.length > 0 &&
+                    [ou isEqualToString:teamId];
+                strongSelf.certRows[3] = @[@"证书 Team ID",
+                    ou.length > 0 ? ou : @"未知", @(teamOK ? 1 : 0)];
+                strongSelf.certRows[4] = @[@"证书状态",
+                    status == 0 ? @"有效"
+                        : (status == 1 ? @"已吊销" : @"未知"),
+                    @(status == 0 ? 1 : 0)];
+                NSString *expiryText = @"未知";
+                if (expiry != nil) {
+                    NSDateFormatter *formatter =
+                        [[NSDateFormatter alloc] init];
+                    formatter.dateStyle = NSDateFormatterShortStyle;
+                    formatter.timeStyle = NSDateFormatterMediumStyle;
+                    expiryText = [formatter stringFromDate:expiry];
+                }
+                strongSelf.certRows[5] = @[@"证书有效期至",
+                    expiryText, @(status == 0 ? 1 : 0)];
+                [strongSelf.tableView reloadData];
+            });
+        };
+        ((void (*)(id, SEL, id))objc_msgSend)(
+            (id)utils, sel, handler);
+    } @catch (NSException *exception) {}
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
+    return 3;
+}
+
+- (NSInteger)tableView:(UITableView *)tableView
+ numberOfRowsInSection:(NSInteger)section {
+    if (section == 0) return (NSInteger)self.infoRows.count;
+    if (section == 1) return (NSInteger)self.certRows.count;
+    return 2;
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView
+         cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    UITableViewCell *cell = LCNPCell(tableView, @"LCNPJITLessCell",
+                                     UITableViewCellStyleValue1);
+    cell.accessoryType = UITableViewCellAccessoryNone;
+    if (indexPath.section == 2) {
+        cell.textLabel.text = indexPath.row == 0
+            ? (self.testing ? @"测试中…" : @"测试免 JIT 模式")
+            : @"获取帮助";
+        cell.detailTextLabel.text = nil;
+        cell.textLabel.textColor = [UIColor systemBlueColor];
+        cell.selectionStyle = self.testing && indexPath.row == 0
+            ? UITableViewCellSelectionStyleNone
+            : UITableViewCellSelectionStyleDefault;
+        return cell;
+    }
+    NSArray *row = indexPath.section == 0
+        ? self.infoRows[indexPath.row]
+        : self.certRows[indexPath.row];
+    cell.textLabel.text = row[0];
+    cell.textLabel.textColor = [UIColor labelColor];
+    cell.detailTextLabel.text = row[1];
+    NSInteger good = [row[2] integerValue];
+    cell.detailTextLabel.textColor = good > 0
+        ? [UIColor systemGreenColor]
+        : (good == 0 ? [UIColor systemRedColor]
+                     : [UIColor secondaryLabelColor]);
+    cell.selectionStyle = UITableViewCellSelectionStyleNone;
+    return cell;
+}
+
+- (void)tableView:(UITableView *)tableView
+didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    if (indexPath.section != 2) return;
+    if (indexPath.row == 1) {
+        [[UIApplication sharedApplication]
+            openURL:[NSURL URLWithString:
+                @"https://livecontainer.github.io/docs/faq/"
+                 "jit-less-mode-setup"]
+            options:@{} completionHandler:nil];
+        return;
+    }
+    if (self.testing) return;
+    NSData *certData = [self lcnp_hostValue:@"LCUtils"
+                                   selector:@"certificateData"];
+    if (certData.length == 0) {
+        LCNPShowAlert(self, @"测试免 JIT 模式",
+            @"证书未导入，请先刷新来自 SideStore 的证书。");
+        return;
+    }
+    self.testing = YES;
+    [self.tableView reloadData];
+    __weak typeof(self) weakSelf = self;
+    @try {
+        Class utils = NSClassFromString(@"LCUtils");
+        SEL sel = NSSelectorFromString(
+            @"validateJITLessSetupWithCompletionHandler:");
+        if (![utils respondsToSelector:sel]) {
+            self.testing = NO;
+            [self.tableView reloadData];
+            LCNPShowAlert(self, @"测试免 JIT 模式",
+                @"当前 LC 没有免 JIT 测试接口，请回原生设置诊断。");
+            return;
+        }
+        void (^handler)(BOOL, NSError *) =
+            ^(BOOL success, NSError *error) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                __strong typeof(weakSelf) strongSelf = weakSelf;
+                if (strongSelf == nil) return;
+                strongSelf.testing = NO;
+                [strongSelf.tableView reloadData];
+                if (success) {
+                    LCNPShowAlert(strongSelf, @"测试免 JIT 模式",
+                        @"免 JIT 模式设置成功。");
+                } else {
+                    LCNPShowAlert(strongSelf, @"测试免 JIT 模式",
+                        [NSString stringWithFormat:
+                            @"测试失败，请刷新 SideStore 证书后重试。"
+                            @"\n%@", error.localizedDescription ?: @""]);
+                }
+            });
+        };
+        ((void (*)(id, SEL, id))objc_msgSend)(
+            (id)utils, sel, handler);
+    } @catch (NSException *exception) {
+        self.testing = NO;
+        [self.tableView reloadData];
+    }
+}
+
+@end
 
 @implementation LCNPSettingsViewController
 
@@ -2411,8 +2645,8 @@ static NSDate *LCNPParseCertificateExpiry(SecCertificateRef cert) {
 // 高级设置入口）/ 外观区（外观设置、壁纸与背景、
 // 桌面布局/布局密度）/ 关于更新（更新与关于合并一区）。
 // 多任务管理、高级设置不单独分区，都在功能开关区内。
-// 原生项（宿主多任务/杂项/免 JIT 模式/JIT/存储）集中在
-// 「原生设置」子页，不直接平铺在主页。
+// 原生项（宿主免 JIT 模式/多任务/杂项/JIT/存储）集中在
+// 「高级设置」子页，不直接平铺在主页；免 JIT 模式在最上。
 // cell/didSelect 内部沿用旧区号：0 功能开关 / 1 外观 /
 // 2 多任务（首行管理入口）/ 3 杂项 / 4 免 JIT 模式 / 5 JIT /
 // 6 存储 / 7 更新 / 8 关于 / 9 原生设置入口，
@@ -2420,12 +2654,13 @@ static NSDate *LCNPParseCertificateExpiry(SecCertificateRef cert) {
 // 行定义与处理逻辑一份共用，不另建状态。
 - (NSIndexPath *)lcnp_mappedIndexPath:(NSIndexPath *)indexPath {
     if (self.lcnp_nativeSubpage) {
-        // 子页 0 多任务 / 1 杂项 / 2 免 JIT 模式（证书）/ 3 JIT / 4 存储；
-        // 多任务原生行在旧区号里整体下移一行（首行是管理入口）。
-        static const NSInteger map[] = {2, 3, 4, 5, 6};
+        // 子页 0 免 JIT 模式（证书，最上）/ 1 多任务 / 2 杂项 /
+        // 3 JIT / 4 存储；多任务原生行在旧区号里整体下移一行
+        // （首行是管理入口）。
+        static const NSInteger map[] = {4, 2, 3, 5, 6};
         NSInteger section = indexPath.section;
         if (section < 0 || section > 4) return indexPath;
-        NSInteger row = indexPath.row + (section == 0 ? 1 : 0);
+        NSInteger row = indexPath.row + (section == 1 ? 1 : 0);
         return [NSIndexPath indexPathForRow:row inSection:map[section]];
     }
     // 主页 0 功能开关（悬浮球/进应用动画/多任务管理/
@@ -2468,9 +2703,9 @@ static NSDate *LCNPParseCertificateExpiry(SecCertificateRef cert) {
 - (NSString *)tableView:(UITableView *)tableView
 titleForHeaderInSection:(NSInteger)section {
     if (self.lcnp_nativeSubpage) {
-        if (section == 0) return @"多任务";
-        if (section == 1) return @"杂项";
-        if (section == 2) return @"免 JIT 模式";
+        if (section == 0) return @"免 JIT 模式";
+        if (section == 1) return @"多任务";
+        if (section == 2) return @"杂项";
         if (section == 3) return @"JIT";
         return @"存储";
     }
@@ -2484,10 +2719,10 @@ titleForHeaderInSection:(NSInteger)section {
 titleForFooterInSection:(NSInteger)section {
     if (self.lcnp_nativeSubpage) {
         if (section == 0) {
-            return @"通过多任务模式可以同时打开多个 App。";
-        }
-        if (section == 2) {
             return @"导入证书后应用以该证书签名，无需 JIT 即可启动；与 LC 原生设置共用同一份证书。";
+        }
+        if (section == 1) {
+            return @"通过多任务模式可以同时打开多个 App。";
         }
         if (section == 3) {
             return @"与 LC 原生设置共用同一套 JIT 配置。";
@@ -2509,13 +2744,13 @@ titleForFooterInSection:(NSInteger)section {
 - (NSInteger)tableView:(UITableView *)tableView
  numberOfRowsInSection:(NSInteger)section {
     if (self.lcnp_nativeSubpage) {
-        if (section == 0) {
+        if (section == 0) return 3;
+        if (section == 1) {
             return (NSInteger)[[self nativeSections][0][@"rows"] count];
         }
-        if (section == 1) {
+        if (section == 2) {
             return (NSInteger)[[self nativeSections][1][@"rows"] count];
         }
-        if (section == 2) return 3;
         if (section == 3) return 3;
         // 清除缓存 + 数据管理三行（清理钥匙串/复制路径/数据管理子页）。
         return (NSInteger)[[self nativeSections][2][@"rows"] count] + 3;
@@ -2640,28 +2875,30 @@ titleForFooterInSection:(NSInteger)section {
                                              row:nativeRow];
     }
     if (indexPath.section == 4) {
+        // 照原生免 JIT 模式三行：删除证书（未导入时为导入证书）/
+        // 刷新来自 SideStore 的证书 / 免 JIT 模式诊断。
         if (indexPath.row == 0) {
-            LCNPConfigureNativeCell(cell,
-                LCNPSymbolSquareImage(@"checkmark.seal.fill",
-                    self.certificateImported
-                        ? [UIColor systemGreenColor]
-                        : [UIColor systemGrayColor]),
-                @"签名证书",
-                self.certificateDetailText.length > 0
-                    ? self.certificateDetailText : @"正在读取…");
-            cell.selectionStyle = UITableViewCellSelectionStyleNone;
-        } else if (indexPath.row == 1) {
-            LCNPConfigureNativeCell(cell,
-                LCNPSymbolSquareImage(@"square.and.arrow.down.fill",
-                    [UIColor systemBlueColor]),
-                self.certificateImported ? @"更换证书" : @"导入证书",
-                @"选择 .p12 证书文件并输入密码");
-            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-        } else {
             LCNPConfigureNativeCell(cell,
                 LCNPSymbolSquareImage(@"trash.fill",
                     [UIColor systemRedColor]),
-                @"移除证书", @"清除已导入的签名证书");
+                self.certificateImported ? @"删除证书" : @"导入证书",
+                self.certificateDetailText.length > 0
+                    ? self.certificateDetailText : @"正在读取…");
+        } else if (indexPath.row == 1) {
+            LCNPConfigureNativeCell(cell,
+                LCNPSymbolSquareImage(@"arrow.clockwise.circle.fill",
+                    [UIColor systemBlueColor]),
+                self.certificateImported
+                    ? @"刷新来自 SideStore 的证书"
+                    : @"从 SideStore 导入证书",
+                @"与 LC 原生设置同一入口、同一份证书");
+        } else {
+            LCNPConfigureNativeCell(cell,
+                LCNPSymbolSquareImage(@"stethoscope",
+                    [UIColor systemTealColor]),
+                @"免 JIT 模式诊断",
+                @"应用组、证书状态与免 JIT 测试");
+            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         }
         return cell;
     }
@@ -2985,9 +3222,54 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
                                                  animated:YES];
             return;
         }
+        if (indexPath.section == 2 && indexPath.row > 0) {
+            NSDictionary *row = [self nativeSections][0][@"rows"]
+                [indexPath.row - 1];
+            if ([row[@"kind"] isEqualToString:@"choice"]) {
+                UIAlertController *sheet = [UIAlertController
+                    alertControllerWithTitle:@"多任务模式" message:nil
+                      preferredStyle:UIAlertControllerStyleActionSheet];
+                __weak typeof(self) weakSelf = self;
+                NSArray<NSString *> *names = @[@"虚拟窗口", @"原生窗口"];
+                NSInteger current = [[self defaultsForStore:@"group"]
+                    integerForKey:@"LCMultitaskMode"];
+                for (NSInteger i = 0; i < 2; i++) {
+                    NSString *label = i == current
+                        ? [@"✓ " stringByAppendingString:names[i]]
+                        : names[i];
+                    [sheet addAction:[UIAlertAction
+                        actionWithTitle:label
+                        style:UIAlertActionStyleDefault
+                        handler:^(UIAlertAction *action) {
+                            [weakSelf setValue:@(i) forRow:row];
+                            [weakSelf.tableView reloadData];
+                        }]];
+                }
+                [sheet addAction:[UIAlertAction actionWithTitle:@"取消"
+                    style:UIAlertActionStyleCancel handler:nil]];
+                UITableViewCell *cell = [tableView
+                    cellForRowAtIndexPath:
+                        [NSIndexPath indexPathForRow:indexPath.row - 1
+                                           inSection:1]];
+                sheet.popoverPresentationController.sourceView =
+                    cell ?: tableView;
+                [self presentViewController:sheet animated:YES
+                                 completion:nil];
+            }
+            return;
+        }
         if (indexPath.section == 4) {
-            if (indexPath.row == 1) [self beginCertificateImport];
-            if (indexPath.row == 2) [self confirmRemoveCertificate];
+            if (indexPath.row == 0) {
+                if (self.certificateImported) {
+                    [self confirmRemoveCertificate];
+                } else {
+                    [self beginCertificateImport];
+                }
+            } else if (indexPath.row == 1) {
+                [self refreshCertificateFromSideStore];
+            } else {
+                [self openJITLessDiagnose];
+            }
             return;
         }
         if (indexPath.section == 5) {
@@ -3311,18 +3593,18 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
 
 - (void)confirmRemoveCertificate {
     if (!self.certificateImported) {
-        LCNPShowAlert(self, @"移除证书", @"当前没有已导入的证书。");
+        LCNPShowAlert(self, @"删除证书", @"当前没有已导入的证书。");
         return;
     }
     UIAlertController *alert = [UIAlertController
-        alertControllerWithTitle:@"移除证书？"
-        message:@"移除后免 JIT 签名不可用，"
-                @"LC 原生设置里也会同步移除。"
+        alertControllerWithTitle:@"删除证书？"
+        message:@"删除后免 JIT 签名不可用，"
+                @"LC 原生设置里也会同步删除。"
         preferredStyle:UIAlertControllerStyleAlert];
     __weak typeof(self) weakSelf = self;
     [alert addAction:[UIAlertAction actionWithTitle:@"取消"
         style:UIAlertActionStyleCancel handler:nil]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"移除"
+    [alert addAction:[UIAlertAction actionWithTitle:@"删除"
         style:UIAlertActionStyleDestructive
         handler:^(UIAlertAction *action) {
             __strong typeof(weakSelf) strongSelf = weakSelf;
@@ -3339,6 +3621,136 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
             [strongSelf refreshCertificateStatus];
         }]];
     [self presentViewController:alert animated:YES completion:nil];
+}
+
+
+/// 照原生「刷新来自 SideStore 的证书」：内置 SideStore 从
+/// 钥匙串读 signingCertificate（宿主同一 service/account），
+/// 外部 SideStore/AltStore 走 certificate 回调 URL，回调由
+/// 宿主 handleURL 写同一套键。密码不回显、不写日志。
+- (void)refreshCertificateFromSideStore {
+    NSString *framework = [[NSBundle mainBundle].bundlePath
+        stringByAppendingPathComponent:
+            @"Frameworks/SideStoreApp.framework"];
+    BOOL builtin = [[NSFileManager defaultManager]
+        fileExistsAtPath:framework];
+    if (!builtin) {
+        NSString *storeName = nil;
+        @try {
+            Class utils = NSClassFromString(@"LCUtils");
+            SEL sel = NSSelectorFromString(@"getStoreName");
+            if (LCNPClassMethodSignatureMatches(utils, sel, "@@:")) {
+                id v = ((id (*)(id, SEL))objc_msgSend)((id)utils, sel);
+                if ([v isKindOfClass:[NSString class]]) storeName = v;
+            }
+        } @catch (NSException *exception) {}
+        NSString *scheme = [storeName isEqualToString:@"AltStore"]
+            ? @"altstore-classic" : @"sidestore";
+        NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:
+            @"%@://certificate?callback_template="
+             "livecontainer%%3A%%2F%%2Fcertificate%%3Fcert%%3D"
+             "%%24%%28BASE64_CERT%%29%%26password%%3D"
+             "%%24%%28PASSWORD%%29", scheme]];
+        __weak typeof(self) weakSelf = self;
+        [[UIApplication sharedApplication] openURL:url options:@{}
+            completionHandler:^(BOOL success) {
+                if (!success) {
+                    LCNPShowAlert(weakSelf, @"打不开 SideStore",
+                        @"请确认 SideStore 已安装，或回 LC 原生设置"
+                        @"刷新证书。");
+                }
+            }];
+        return;
+    }
+    UIAlertController *alert = [UIAlertController
+        alertControllerWithTitle:@"从内置 SideStore 导入证书？"
+        message:@"将读取内置 SideStore 的签名证书，"
+                @"与 LC 原生设置共用同一份。"
+        preferredStyle:UIAlertControllerStyleAlert];
+    __weak typeof(self) weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消"
+        style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"导入"
+        style:UIAlertActionStyleDefault
+        handler:^(UIAlertAction *action) {
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            if (strongSelf == nil) return;
+            NSDictionary *query = @{
+                (__bridge id)kSecClass:
+                    (__bridge id)kSecClassGenericPassword,
+                (__bridge id)kSecAttrAccount: @"signingCertificate",
+                (__bridge id)kSecReturnData: @YES,
+                (__bridge id)kSecMatchLimit:
+                    (__bridge id)kSecMatchLimitOne,
+                (__bridge id)kSecAttrService: @"com.kdt.livecontainer",
+                (__bridge id)kSecAttrSynchronizable:
+                    (__bridge id)kSecAttrSynchronizableAny};
+            CFTypeRef item = NULL;
+            OSStatus status = SecItemCopyMatching(
+                (__bridge CFDictionaryRef)query, &item);
+            NSData *data = status == errSecSuccess
+                ? (__bridge_transfer NSData *)item : nil;
+            if (data.length == 0) {
+                LCNPShowAlert(strongSelf, @"找不到证书",
+                    status == errSecItemNotFound
+                        ? @"内置 SideStore 里没有签名证书，"
+                          @"请先打开内置 SideStore 登录并刷新。"
+                        : @"读取证书失败，请回 LC 原生设置刷新。");
+                return;
+            }
+            NSMutableDictionary *pwQuery = [query mutableCopy];
+            pwQuery[(__bridge id)kSecAttrAccount] =
+                @"signingCertificatePassword";
+            CFTypeRef pwItem = NULL;
+            NSString *password = @"";
+            if (SecItemCopyMatching(
+                    (__bridge CFDictionaryRef)pwQuery, &pwItem) ==
+                    errSecSuccess && pwItem != NULL) {
+                NSData *pwData = (__bridge_transfer NSData *)pwItem;
+                password = [[NSString alloc] initWithData:pwData
+                    encoding:NSUTF8StringEncoding] ?: @"";
+            }
+            NSUserDefaults *group =
+                [strongSelf lcnp_appGroupDefaults];
+            [group setObject:data forKey:@"LCCertificateData"];
+            [group setObject:password
+                      forKey:@"LCCertificatePassword"];
+            [group setObject:[NSDate date]
+                      forKey:@"LCCertificateUpdateDate"];
+            [group synchronize];
+            NSUserDefaults *standard =
+                [NSUserDefaults standardUserDefaults];
+            [standard setObject:data forKey:@"LCCertificateData"];
+            [standard setObject:password
+                         forKey:@"LCCertificatePassword"];
+            [standard setObject:[NSDate date]
+                         forKey:@"LCCertificateUpdateDate"];
+            id groupID = nil;
+            @try {
+                Class shared = NSClassFromString(@"LCSharedUtils");
+                SEL sel = NSSelectorFromString(@"appGroupID");
+                if (LCNPClassMethodSignatureMatches(shared, sel, "@@:")) {
+                    groupID = ((id (*)(id, SEL))objc_msgSend)(
+                        (id)shared, sel);
+                }
+            } @catch (NSException *exception) {}
+            if ([groupID isKindOfClass:[NSString class]]) {
+                [standard setObject:groupID forKey:@"LCAppGroupID"];
+            }
+            [standard synchronize];
+            [strongSelf refreshCertificateStatus];
+            LCNPShowAlert(strongSelf, @"已刷新证书",
+                @"已从内置 SideStore 刷新，与 LC 原生设置"
+                @"共用同一份证书。");
+        }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)openJITLessDiagnose {
+    LCNPJITLessDiagnoseViewController *diagnose =
+        [[LCNPJITLessDiagnoseViewController alloc] init];
+    [self.navigationController pushViewController:diagnose
+                                         animated:YES];
 }
 
 - (NSString *)lcnp_jitEnablerName:(NSInteger)type {
@@ -7055,46 +7467,75 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
 }
 - (NSArray<NSDictionary *> *)nativeSections {
     NSMutableArray<NSDictionary *> *sections = [NSMutableArray array];
-    // 多任务（LCMultitaskSettingView 逐项）。多任务模式（虚拟窗口）、
-    // 默认以多任务模式启动、默认最大化多任务窗口、隐藏折叠 Dock
-    // 四项由插件固定：桌面/切换卡/最大化只在虚拟窗口成立、原生灰坞
-    // 由悬浮竖列替代，ensureMultitaskLaunchDefaults 会强制写回，
-    // 这里不再提供改了也会被写回的假开关入口。
+    // 多任务（LCMultitaskSettingView 逐项，行名/顺序/条件显示
+    // 照原生）：多任务模式（仅支持多场景的 iPad 显示）→
+    // 默认以多任务模式启动 → 虚拟窗口时才显示其余行：
+    // 默认最大化多任务窗口 → 单窗口模式（最大化开时）→
+    // 自动结束画中画模式 → 跳过终止提示 →
+    // 终止后自动重启应用（跳过终止提示开时）→ 底部窗口栏 →
+    // 重定向URL到LiveContainer → 快捷栏宽度。
+    // 键名与存域照原生（前两开关 standard、模式与其余 group），
+    // 与原生设置同一套数据。插件桌面启动仍会把虚拟窗口/
+    // 默认多任务/默认最大化写回（桌面与切换卡只在虚拟窗口
+    // 最大化下成立），关掉后下次进桌面恢复开启。
     NSMutableArray<NSDictionary *> *multitaskRows = [NSMutableArray array];
-    if ([[self defaultsForStore:@"standard"]
-            boolForKey:@"LCLaunchMultitaskMaximized"]) {
-        [multitaskRows addObject:[self toggleRow:@"单窗口模式"
-            detail:@"" key:@"LCMaxOneAppOnStage" store:@"group"
-            default:NO symbol:@"rectangle.on.rectangle"
-            color:[UIColor systemPurpleColor]]];
+    NSInteger multitaskMode = [[self defaultsForStore:@"group"]
+        integerForKey:@"LCMultitaskMode"];
+    if ([UIApplication sharedApplication].supportsMultipleScenes) {
+        [multitaskRows addObject:@{
+            @"kind": @"choice", @"title": @"多任务模式",
+            @"detail": multitaskMode == 1 ? @"原生窗口" : @"虚拟窗口",
+            @"key": @"LCMultitaskMode", @"store": @"group",
+            @"symbol": @"rectangle.3.group",
+            @"color": [UIColor systemIndigoColor]}];
     }
-    [multitaskRows addObject:[self toggleRow:@"自动结束画中画模式"
-        detail:@"" key:@"LCAutoEndPiP" store:@"group" default:NO
-        symbol:@"pip.exit" color:[UIColor systemPinkColor]]];
-    NSDictionary *skipRow = [self toggleRow:@"跳过终止提示"
-        detail:@"" key:@"LCSkipTerminatedScreen" store:@"group"
-        default:NO symbol:@"exclamationmark.triangle"
-        color:[UIColor systemOrangeColor]];
-    [multitaskRows addObject:skipRow];
-    if ([self boolForRow:skipRow]) {
+    [multitaskRows addObject:[self
+        toggleRow:@"默认以多任务模式启动" detail:@""
+        key:@"LCLaunchInMultitaskMode" store:@"standard" default:NO
+        symbol:@"rectangle.stack" color:[UIColor systemBlueColor]]];
+    if (multitaskMode == 0) {
+        NSDictionary *maximizedRow = [self
+            toggleRow:@"默认最大化多任务窗口" detail:@""
+            key:@"LCLaunchMultitaskMaximized" store:@"standard"
+            default:NO symbol:@"arrow.up.left.and.arrow.down.right"
+            color:[UIColor systemPurpleColor]];
+        [multitaskRows addObject:maximizedRow];
+        if ([self boolForRow:maximizedRow]) {
+            [multitaskRows addObject:[self toggleRow:@"单窗口模式"
+                detail:@"" key:@"LCMaxOneAppOnStage" store:@"group"
+                default:NO symbol:@"rectangle.on.rectangle"
+                color:[UIColor systemPurpleColor]]];
+        }
+        [multitaskRows addObject:[self toggleRow:@"自动结束画中画模式"
+            detail:@"" key:@"LCAutoEndPiP" store:@"group" default:NO
+            symbol:@"pip.exit" color:[UIColor systemPinkColor]]];
+        NSDictionary *skipRow = [self toggleRow:@"跳过终止提示"
+            detail:@"" key:@"LCSkipTerminatedScreen" store:@"group"
+            default:NO symbol:@"exclamationmark.triangle"
+            color:[UIColor systemOrangeColor]];
+        [multitaskRows addObject:skipRow];
+        if ([self boolForRow:skipRow]) {
+            [multitaskRows addObject:[self
+                toggleRow:@"终止后自动重启应用" detail:@""
+                key:@"LCRestartTerminatedApp" store:@"group" default:NO
+                symbol:@"arrow.clockwise"
+                color:[UIColor systemGreenColor]]];
+        }
+        [multitaskRows addObject:[self toggleRow:@"底部窗口栏"
+            detail:@"" key:@"LCMultitaskBottomWindowBar" store:@"group"
+            default:NO symbol:@"dock.rectangle"
+            color:[UIColor systemTealColor]]];
         [multitaskRows addObject:[self
-            toggleRow:@"终止后自动重新启动应用" detail:@""
-            key:@"LCRestartTerminatedApp" store:@"group" default:NO
-            symbol:@"arrow.clockwise" color:[UIColor systemGreenColor]]];
+            toggleRow:@"重定向URL到LiveContainer" detail:@""
+            key:@"LCRedirectURLToHost" store:@"group" default:NO
+            symbol:@"link" color:[UIColor systemIndigoColor]]];
+        [multitaskRows addObject:@{
+            @"kind": @"slider", @"title": @"快捷栏宽度",
+            @"detail": @"",
+            @"key": @"LCDockWidth", @"store": @"group", @"default": @80,
+            @"min": @20, @"max": @120, @"symbol": @"sidebar.left",
+            @"color": [UIColor systemGrayColor]}];
     }
-    [multitaskRows addObject:[self toggleRow:@"底部窗口栏"
-        detail:@"" key:@"LCMultitaskBottomWindowBar" store:@"group"
-        default:NO symbol:@"dock.rectangle"
-        color:[UIColor systemTealColor]]];
-    [multitaskRows addObject:[self toggleRow:@"重定向URL到LiveContainer"
-        detail:@"" key:@"LCRedirectURLToHost" store:@"group"
-        default:NO symbol:@"link" color:[UIColor systemIndigoColor]]];
-    [multitaskRows addObject:@{
-        @"kind": @"slider", @"title": @"快捷栏宽度",
-        @"detail": @"多任务快捷栏宽度（20–120）",
-        @"key": @"LCDockWidth", @"store": @"group", @"default": @80,
-        @"min": @20, @"max": @120, @"symbol": @"sidebar.left",
-        @"color": [UIColor systemGrayColor]}];
     [sections addObject:@{
         @"title": @"多任务",
         @"footer": @"通过多任务模式可以同时打开多个 App。",
@@ -7148,7 +7589,9 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
             ? [[self defaultsForStore:row[@"store"]]
                 doubleForKey:row[@"key"]]
             : [row[@"default"] doubleValue];
-        return [NSString stringWithFormat:@"%.0fpx · %@", value, detail];
+        return detail.length > 0
+            ? [NSString stringWithFormat:@"%.0fpx · %@", value, detail]
+            : [NSString stringWithFormat:@"%.0fpx", value];
     }
     return detail;
 }
