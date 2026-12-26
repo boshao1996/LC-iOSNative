@@ -2006,8 +2006,14 @@ static NSString *LCNPGitHubProxyCurrentDetail(void) {
     LCNPGitHubProxyRefreshList(YES, ^(BOOL updated) {
         weakSelf.loadingList = NO;
         weakSelf.listFailed = !updated;
-        weakSelf.proxies = LCNPGitHubProxyList();
+        if (!LCNPGitHubProxySpeedTesting()) {
+            weakSelf.proxies = LCNPGitHubProxyList();
+        }
         [weakSelf.tableView reloadData];
+    });
+    // 进页自动测速：不等远程列表，现有全量列表立即逐个测。
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [weakSelf handleSpeedTest];
     });
 }
 
@@ -2076,10 +2082,10 @@ titleForFooterInSection:(NSInteger)section {
                @"最后直连。只对 GitHub 下载生效。";
     }
     if (self.loadingList) return @"正在拉取远程代理列表…";
-    if (self.listFailed && self.proxies.count <= 8) {
-        return @"远程列表拉取失败，先显示内置兜底；点右上测速会重试拉取。";
+    if (self.listFailed) {
+        return @"远程列表拉取失败，先显示内置全量代理；测速照常进行。";
     }
-    return [NSString stringWithFormat:@"共 %ld 条代理，点右上测速逐个测速排序。",
+    return [NSString stringWithFormat:@"共 %ld 条代理，进页自动测速排序。",
         (long)self.proxies.count];
 }
 

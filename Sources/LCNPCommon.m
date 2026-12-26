@@ -3776,39 +3776,83 @@ void LCNPGitHubProxySelectBase(NSString *base) {
     LCNPGHProxyStore(@"autoRotate", @NO);
 }
 
-/// 内置兜底（远程列表从没拉到时用）：base + 原始完整 URL 拼接。
+/// 内置全量兜底（远程列表拉不到时也显几十条，不只几条）：
+/// 2026-12-26 远程 ok 快照 33 条 + ghfast/mirror.ghproxy 两条，
+/// 带公布速度/延迟与拼接规则；远程拉到后以远程为准合并去重。
 static NSArray<NSDictionary *> *LCNPGHProxyBuiltinList(void) {
     NSMutableArray *list = [NSMutableArray array];
-    for (NSString *host in @[@"gh-proxy.com", @"ghfast.top",
-                             @"mirror.ghproxy.com", @"fastgit.cc",
-                             @"gh.monlor.com", @"git.yylx.win",
-                             @"getgit.love8yun.eu.org",
-                             @"777.z321.cc.cd"]) {
+    for (NSDictionary *row in @[
+        @{@"host": @"fastgit.cc", @"prefix": @"https://github.com", @"speed": @25.2, @"latency": @264},
+        @{@"host": @"api.gitproxy.dev", @"prefix": @"github.com", @"speed": @22.69, @"latency": @444},
+        @{@"host": @"down.mxw.xx.kg", @"prefix": @"github.com", @"speed": @21.97, @"latency": @89},
+        @{@"host": @"getgit.love8yun.eu.org", @"prefix": @"github.com", @"speed": @21.91, @"latency": @95},
+        @{@"host": @"xsadwsd.kdns.fr", @"prefix": @"https://github.com", @"speed": @21.52, @"latency": @96},
+        @{@"host": @"777.z321.cc.cd", @"prefix": @"https://github.com", @"speed": @19.54, @"latency": @88},
+        @{@"host": @"ghproxy.felicity.land", @"prefix": @"https://github.com", @"speed": @19.22, @"latency": @469},
+        @{@"host": @"gh-proxy.com", @"prefix": @"https://github.com", @"speed": @17.92, @"latency": @212},
+        @{@"host": @"tvv.tw", @"prefix": @"github.com", @"speed": @16.38, @"latency": @160},
+        @{@"host": @"g.z321.cc.cd", @"prefix": @"https://github.com", @"speed": @12.56, @"latency": @195},
+        @{@"host": @"gg.z321.cc.cd", @"prefix": @"https://github.com", @"speed": @11.54, @"latency": @117},
+        @{@"host": @"cdn.gh-proxy.com", @"prefix": @"https://github.com", @"speed": @11.02, @"latency": @488},
+        @{@"host": @"gh.07150721.xyz", @"prefix": @"https://github.com", @"speed": @10.86, @"latency": @374},
+        @{@"host": @"gh.acmsz.top", @"prefix": @"https://github.com", @"speed": @10.85, @"latency": @219},
+        @{@"host": @"gh.monlor.com", @"prefix": @"https://github.com", @"speed": @10.76, @"latency": @102},
+        @{@"host": @"gh.idayer.com", @"prefix": @"https://github.com", @"speed": @10.49, @"latency": @216},
+        @{@"host": @"cdn.akaere.online", @"prefix": @"https://github.com", @"speed": @10.39, @"latency": @177},
+        @{@"host": @"gh.ddlc.top", @"prefix": @"https://github.com", @"speed": @10.1, @"latency": @184},
+        @{@"host": @"github.tbap.top", @"prefix": @"https://github.com", @"speed": @6.8, @"latency": @455},
+        @{@"host": @"gh.sixyin.com", @"prefix": @"https://github.com", @"speed": @3.59, @"latency": @743},
+        @{@"host": @"git.yylx.win", @"prefix": @"https://github.com", @"speed": @3.4, @"latency": @318},
+        @{@"host": @"ghfile.geekertao.top", @"prefix": @"https://github.com", @"speed": @2.44, @"latency": @393},
+        @{@"host": @"gh.dpik.top", @"prefix": @"https://github.com", @"speed": @1.97, @"latency": @435},
+        @{@"host": @"free.cn.eu.org", @"prefix": @"https://github.com", @"speed": @1.97, @"latency": @537},
+        @{@"host": @"github.ednovas.xyz", @"prefix": @"https://github.com", @"speed": @1.11, @"latency": @1306},
+        @{@"host": @"g.blfrp.cn", @"prefix": @"https://github.com", @"speed": @1.01, @"latency": @984},
+        @{@"host": @"git.669966.xyz", @"prefix": @"https://github.com", @"speed": @0.66, @"latency": @1067},
+        @{@"host": @"gitproxy.127731.xyz", @"prefix": @"https://github.com", @"speed": @0.51, @"latency": @1044},
+        @{@"host": @"ghproxy.net", @"prefix": @"https://github.com", @"speed": @0.3, @"latency": @1569},
+        @{@"host": @"gh.nxnow.top", @"prefix": @"github.com", @"speed": @0.09, @"latency": @545},
+        @{@"host": @"ghproxy.monkeyray.net", @"prefix": @"https://github.com", @"speed": @0.08, @"latency": @5844},
+        @{@"host": @"github.cnxiaobai.com", @"prefix": @"github.com", @"speed": @0.07, @"latency": @546},
+        @{@"host": @"github.chenc.dev", @"prefix": @"https://github.com", @"speed": @0.05, @"latency": @2710},
+        @{@"host": @"ghfast.top", @"prefix": @"github.com", @"speed": @0, @"latency": @0},
+        @{@"host": @"mirror.ghproxy.com", @"prefix": @"https://github.com", @"speed": @0, @"latency": @0},
+    ]) {
+        NSString *host = row[@"host"];
         [list addObject:@{
             @"base": [NSString stringWithFormat:@"https://%@/", host],
             @"label": host,
-            @"pathPrefix": @"https://github.com",
-            @"publishedSpeed": @0,
-            @"publishedLatency": @0,
+            @"pathPrefix": row[@"prefix"],
+            @"publishedSpeed": row[@"speed"],
+            @"publishedLatency": row[@"latency"],
         }];
     }
     return list;
 }
 
 static NSArray<NSDictionary *> *LCNPGHProxyRawList(void) {
+    // 远程缓存与内置全量合并去重（缓存优先）：远程拉不到/只拉到
+    // 几条时列表仍是几十条，不再只剩内置 8 条。
+    NSMutableArray *list = [NSMutableArray array];
+    NSMutableSet *seen = [NSMutableSet set];
     id cached = LCNPGHProxyStored(@"listCache");
-    if ([cached isKindOfClass:[NSArray class]] &&
-        [(NSArray *)cached count] > 0) {
-        NSMutableArray *list = [NSMutableArray array];
+    if ([cached isKindOfClass:[NSArray class]]) {
         for (id entry in (NSArray *)cached) {
             if ([entry isKindOfClass:[NSDictionary class]] &&
-                [entry[@"base"] isKindOfClass:[NSString class]]) {
+                [entry[@"base"] isKindOfClass:[NSString class]] &&
+                ![seen containsObject:entry[@"base"]]) {
+                [seen addObject:entry[@"base"]];
                 [list addObject:entry];
             }
         }
-        if (list.count > 0) return list;
     }
-    return LCNPGHProxyBuiltinList();
+    for (NSDictionary *entry in LCNPGHProxyBuiltinList()) {
+        if (![seen containsObject:entry[@"base"]]) {
+            [seen addObject:entry[@"base"]];
+            [list addObject:entry];
+        }
+    }
+    return list;
 }
 
 NSArray<NSDictionary *> *LCNPGitHubProxyList(void) {
@@ -3929,11 +3973,11 @@ void LCNPGitHubProxyRefreshList(BOOL force,
     NSURL *url = [NSURL URLWithString:LCNPGHProxyRemoteListURL];
     NSMutableURLRequest *request =
         [NSMutableURLRequest requestWithURL:url];
-    request.timeoutInterval = 15.0;
+    request.timeoutInterval = 8.0;
     [request setValue:@"LC-iOSNative/1" forHTTPHeaderField:@"User-Agent"];
     NSURLSessionConfiguration *config =
         [NSURLSessionConfiguration ephemeralSessionConfiguration];
-    config.timeoutIntervalForRequest = 15.0;
+    config.timeoutIntervalForRequest = 8.0;
     NSURLSession *session =
         [NSURLSession sessionWithConfiguration:config];
     [[session dataTaskWithRequest:request
@@ -4288,12 +4332,18 @@ void LCNPGitHubProxySpeedTest(
         return;
     }
     LCNPGHProxyTesting = YES;
-    // 测速前强制拉全列表：只剩内置兜底时也先把远程几十条拉回来再测。
-    LCNPGitHubProxyRefreshList(YES, ^(BOOL updated) {
+    // 立即用现有全量列表开测（内置几十条），远程列表后台并行拉，
+    // 不等拉取（拉不到/超时也不耽误进页自动测速）。
+    LCNPGitHubProxyRefreshList(YES, nil);
+    {
         NSArray<NSDictionary *> *list = LCNPGitHubProxyList();
         if (list.count == 0) {
             LCNPGHProxyTesting = NO;
-            if (completion != nil) completion();
+            if (completion != nil) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    completion();
+                });
+            }
             return;
         }
         LCNPGHProxySpeedTester *tester =
@@ -4309,5 +4359,5 @@ void LCNPGitHubProxySpeedTest(
         tester.completion = completion;
         LCNPGHProxyActiveTester = tester;
         [tester start];
-    });
+    }
 }
