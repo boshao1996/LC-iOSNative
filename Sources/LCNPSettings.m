@@ -504,7 +504,7 @@ static UIColor *LCNPThemeColor(CGFloat r, CGFloat g, CGFloat b) {
 }
 
 + (NSArray<NSDictionary *> *)allWallpaperThemes {
-    // 主题池 27 套（程序绘制）：9 个场景各 3 套配色/名字。
+    // 主题池 72 套（程序绘制）：24 种风格场景各 3 套配色/名字。
     static NSArray<NSDictionary *> *themes = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
@@ -590,6 +590,141 @@ static UIColor *LCNPThemeColor(CGFloat r, CGFloat g, CGFloat b) {
             @{@"id": @"minimalGradient3", @"scene": @"minimalGradient", @"name": @"青紫流光", @"colors": @[
                 LCNPThemeColor(48, 36, 104), LCNPThemeColor(118, 82, 198),
                 LCNPThemeColor(64, 196, 188)]},
+            @{@"id": @"desertDunes", @"scene": @"desertDunes", @"name": @"大漠落日", @"colors": @[
+                LCNPThemeColor(58, 36, 92), LCNPThemeColor(214, 110, 72),
+                LCNPThemeColor(252, 196, 120)]},
+            @{@"id": @"desertDunes2", @"scene": @"desertDunes", @"name": @"金色沙丘", @"colors": @[
+                LCNPThemeColor(84, 54, 110), LCNPThemeColor(238, 140, 80),
+                LCNPThemeColor(255, 220, 150)]},
+            @{@"id": @"desertDunes3", @"scene": @"desertDunes", @"name": @"大漠星夜", @"colors": @[
+                LCNPThemeColor(16, 20, 58), LCNPThemeColor(88, 62, 110),
+                LCNPThemeColor(214, 150, 104)]},
+            @{@"id": @"cityNight", @"scene": @"cityNight", @"name": @"城市夜色", @"colors": @[
+                LCNPThemeColor(10, 16, 52), LCNPThemeColor(34, 48, 104),
+                LCNPThemeColor(96, 90, 160)]},
+            @{@"id": @"cityNight2", @"scene": @"cityNight", @"name": @"霓虹都市", @"colors": @[
+                LCNPThemeColor(24, 10, 58), LCNPThemeColor(76, 36, 120),
+                LCNPThemeColor(190, 70, 150)]},
+            @{@"id": @"cityNight3", @"scene": @"cityNight", @"name": @"雨夜街灯", @"colors": @[
+                LCNPThemeColor(14, 28, 58), LCNPThemeColor(44, 74, 112),
+                LCNPThemeColor(120, 150, 170)]},
+            @{@"id": @"galaxyNebula", @"scene": @"galaxyNebula", @"name": @"星云幻境", @"colors": @[
+                LCNPThemeColor(18, 8, 54), LCNPThemeColor(72, 36, 128),
+                LCNPThemeColor(168, 80, 190)]},
+            @{@"id": @"galaxyNebula2", @"scene": @"galaxyNebula", @"name": @"银河之心", @"colors": @[
+                LCNPThemeColor(10, 12, 48), LCNPThemeColor(48, 52, 130),
+                LCNPThemeColor(110, 140, 220)]},
+            @{@"id": @"galaxyNebula3", @"scene": @"galaxyNebula", @"name": @"紫雾星河", @"colors": @[
+                LCNPThemeColor(30, 12, 66), LCNPThemeColor(96, 48, 150),
+                LCNPThemeColor(210, 120, 200)]},
+            @{@"id": @"bambooMist", @"scene": @"bambooMist", @"name": @"竹林听雨", @"colors": @[
+                LCNPThemeColor(24, 66, 66), LCNPThemeColor(74, 140, 118),
+                LCNPThemeColor(196, 226, 196)]},
+            @{@"id": @"bambooMist2", @"scene": @"bambooMist", @"name": @"幽篁深处", @"colors": @[
+                LCNPThemeColor(12, 48, 52), LCNPThemeColor(44, 110, 96),
+                LCNPThemeColor(150, 204, 168)]},
+            @{@"id": @"bambooMist3", @"scene": @"bambooMist", @"name": @"晨雾竹海", @"colors": @[
+                LCNPThemeColor(52, 96, 92), LCNPThemeColor(120, 176, 150),
+                LCNPThemeColor(232, 244, 214)]},
+            @{@"id": @"lavenderField", @"scene": @"lavenderField", @"name": @"薰衣草田", @"colors": @[
+                LCNPThemeColor(92, 96, 190), LCNPThemeColor(168, 140, 230),
+                LCNPThemeColor(248, 214, 238)]},
+            @{@"id": @"lavenderField2", @"scene": @"lavenderField", @"name": @"紫色花海", @"colors": @[
+                LCNPThemeColor(76, 72, 170), LCNPThemeColor(146, 116, 224),
+                LCNPThemeColor(240, 200, 240)]},
+            @{@"id": @"lavenderField3", @"scene": @"lavenderField", @"name": @"暮光花田", @"colors": @[
+                LCNPThemeColor(64, 52, 140), LCNPThemeColor(150, 96, 196),
+                LCNPThemeColor(252, 190, 190)]},
+            @{@"id": @"snowForest", @"scene": @"snowForest", @"name": @"雪原松林", @"colors": @[
+                LCNPThemeColor(92, 132, 196), LCNPThemeColor(168, 202, 236),
+                LCNPThemeColor(240, 248, 255)]},
+            @{@"id": @"snowForest2", @"scene": @"snowForest", @"name": @"冬日暖阳", @"colors": @[
+                LCNPThemeColor(120, 160, 220), LCNPThemeColor(196, 222, 246),
+                LCNPThemeColor(255, 244, 220)]},
+            @{@"id": @"snowForest3", @"scene": @"snowForest", @"name": @"月下雪原", @"colors": @[
+                LCNPThemeColor(28, 44, 96), LCNPThemeColor(76, 110, 170),
+                LCNPThemeColor(210, 230, 250)]},
+            @{@"id": @"volcanoDusk", @"scene": @"volcanoDusk", @"name": @"火山暮色", @"colors": @[
+                LCNPThemeColor(44, 24, 66), LCNPThemeColor(150, 54, 66),
+                LCNPThemeColor(250, 150, 80)]},
+            @{@"id": @"volcanoDusk2", @"scene": @"volcanoDusk", @"name": @"熔岩之心", @"colors": @[
+                LCNPThemeColor(30, 16, 48), LCNPThemeColor(120, 36, 56),
+                LCNPThemeColor(255, 120, 60)]},
+            @{@"id": @"volcanoDusk3", @"scene": @"volcanoDusk", @"name": @"烟霞火山", @"colors": @[
+                LCNPThemeColor(66, 38, 86), LCNPThemeColor(190, 86, 86),
+                LCNPThemeColor(255, 190, 120)]},
+            @{@"id": @"canyonRiver", @"scene": @"canyonRiver", @"name": @"峡谷清流", @"colors": @[
+                LCNPThemeColor(70, 110, 190), LCNPThemeColor(220, 150, 110),
+                LCNPThemeColor(250, 214, 170)]},
+            @{@"id": @"canyonRiver2", @"scene": @"canyonRiver", @"name": @"红岩峡谷", @"colors": @[
+                LCNPThemeColor(96, 80, 160), LCNPThemeColor(216, 116, 84),
+                LCNPThemeColor(252, 200, 140)]},
+            @{@"id": @"canyonRiver3", @"scene": @"canyonRiver", @"name": @"幽谷溪涧", @"colors": @[
+                LCNPThemeColor(36, 84, 120), LCNPThemeColor(120, 160, 150),
+                LCNPThemeColor(226, 238, 200)]},
+            @{@"id": @"moonSea", @"scene": @"moonSea", @"name": @"月映沧海", @"colors": @[
+                LCNPThemeColor(8, 18, 56), LCNPThemeColor(28, 58, 116),
+                LCNPThemeColor(90, 140, 190)]},
+            @{@"id": @"moonSea2", @"scene": @"moonSea", @"name": @"海上明月", @"colors": @[
+                LCNPThemeColor(14, 26, 72), LCNPThemeColor(44, 84, 146),
+                LCNPThemeColor(140, 190, 220)]},
+            @{@"id": @"moonSea3", @"scene": @"moonSea", @"name": @"静夜听潮", @"colors": @[
+                LCNPThemeColor(6, 14, 44), LCNPThemeColor(22, 48, 96),
+                LCNPThemeColor(70, 120, 168)]},
+            @{@"id": @"rainbowValley", @"scene": @"rainbowValley", @"name": @"彩虹山谷", @"colors": @[
+                LCNPThemeColor(72, 150, 236), LCNPThemeColor(160, 214, 246),
+                LCNPThemeColor(240, 250, 240)]},
+            @{@"id": @"rainbowValley2", @"scene": @"rainbowValley", @"name": @"雨后晴空", @"colors": @[
+                LCNPThemeColor(86, 164, 240), LCNPThemeColor(180, 226, 250),
+                LCNPThemeColor(255, 246, 220)]},
+            @{@"id": @"rainbowValley3", @"scene": @"rainbowValley", @"name": @"虹桥飞渡", @"colors": @[
+                LCNPThemeColor(64, 128, 220), LCNPThemeColor(150, 200, 244),
+                LCNPThemeColor(238, 240, 255)]},
+            @{@"id": @"neonGrid", @"scene": @"neonGrid", @"name": @"赛博落日", @"colors": @[
+                LCNPThemeColor(24, 8, 58), LCNPThemeColor(120, 30, 120),
+                LCNPThemeColor(255, 90, 140)]},
+            @{@"id": @"neonGrid2", @"scene": @"neonGrid", @"name": @"霓虹网格", @"colors": @[
+                LCNPThemeColor(12, 10, 48), LCNPThemeColor(70, 30, 140),
+                LCNPThemeColor(60, 220, 240)]},
+            @{@"id": @"neonGrid3", @"scene": @"neonGrid", @"name": @"复古电波", @"colors": @[
+                LCNPThemeColor(36, 12, 70), LCNPThemeColor(160, 44, 130),
+                LCNPThemeColor(255, 160, 90)]},
+            @{@"id": @"abstractGeo", @"scene": @"abstractGeo", @"name": @"几何幻彩", @"colors": @[
+                LCNPThemeColor(36, 44, 120), LCNPThemeColor(96, 110, 220),
+                LCNPThemeColor(80, 210, 210)]},
+            @{@"id": @"abstractGeo2", @"scene": @"abstractGeo", @"name": @"撞色几何", @"colors": @[
+                LCNPThemeColor(120, 36, 110), LCNPThemeColor(240, 110, 90),
+                LCNPThemeColor(255, 214, 120)]},
+            @{@"id": @"abstractGeo3", @"scene": @"abstractGeo", @"name": @"梦境几何", @"colors": @[
+                LCNPThemeColor(52, 70, 150), LCNPThemeColor(150, 130, 230),
+                LCNPThemeColor(170, 230, 220)]},
+            @{@"id": @"oceanWave", @"scene": @"oceanWave", @"name": @"巨浪滔天", @"colors": @[
+                LCNPThemeColor(28, 92, 170), LCNPThemeColor(64, 160, 220),
+                LCNPThemeColor(220, 244, 252)]},
+            @{@"id": @"oceanWave2", @"scene": @"oceanWave", @"name": @"碧波万顷", @"colors": @[
+                LCNPThemeColor(20, 110, 180), LCNPThemeColor(72, 190, 226),
+                LCNPThemeColor(236, 250, 244)]},
+            @{@"id": @"oceanWave3", @"scene": @"oceanWave", @"name": @"浪花朵朵", @"colors": @[
+                LCNPThemeColor(44, 124, 200), LCNPThemeColor(110, 204, 238),
+                LCNPThemeColor(255, 250, 238)]},
+            @{@"id": @"waterfallCliff", @"scene": @"waterfallCliff", @"name": @"飞瀑流泉", @"colors": @[
+                LCNPThemeColor(36, 96, 110), LCNPThemeColor(96, 170, 160),
+                LCNPThemeColor(226, 246, 232)]},
+            @{@"id": @"waterfallCliff2", @"scene": @"waterfallCliff", @"name": @"云崖飞瀑", @"colors": @[
+                LCNPThemeColor(52, 110, 140), LCNPThemeColor(130, 196, 190),
+                LCNPThemeColor(244, 250, 240)]},
+            @{@"id": @"waterfallCliff3", @"scene": @"waterfallCliff", @"name": @"深山瀑布", @"colors": @[
+                LCNPThemeColor(20, 70, 84), LCNPThemeColor(64, 140, 130),
+                LCNPThemeColor(190, 230, 210)]},
+            @{@"id": @"sunflowerField", @"scene": @"sunflowerField", @"name": @"向日葵田", @"colors": @[
+                LCNPThemeColor(64, 150, 236), LCNPThemeColor(170, 220, 246),
+                LCNPThemeColor(255, 240, 190)]},
+            @{@"id": @"sunflowerField2", @"scene": @"sunflowerField", @"name": @"夏日花田", @"colors": @[
+                LCNPThemeColor(80, 164, 240), LCNPThemeColor(190, 232, 248),
+                LCNPThemeColor(255, 246, 200)]},
+            @{@"id": @"sunflowerField3", @"scene": @"sunflowerField", @"name": @"金色原野", @"colors": @[
+                LCNPThemeColor(96, 140, 220), LCNPThemeColor(220, 200, 150),
+                LCNPThemeColor(255, 236, 170)]},
         ];
     });
     return themes;
@@ -598,7 +733,7 @@ static UIColor *LCNPThemeColor(CGFloat r, CGFloat g, CGFloat b) {
 static NSArray<NSDictionary *> *LCNPWallpaperBatch = nil;
 static NSString *LCNPWallpaperBatchDay = nil;
 
-/// 按种子抽 9 套：9 个场景各抽 1 套配色，顺序打乱。
+/// 按种子抽 9 套：24 种风格里抽 9 种不同风格，各抽 1 套配色。
 + (NSArray<NSDictionary *> *)wallpaperBatchWithSeed:(uint32_t)seed {
     NSMutableDictionary<NSString *, NSMutableArray *> *byScene =
         [NSMutableDictionary dictionary];
@@ -618,7 +753,9 @@ static NSString *LCNPWallpaperBatchDay = nil;
         [scenes exchangeObjectAtIndex:i withObjectAtIndex:j];
     }
     NSMutableArray<NSDictionary *> *batch = [NSMutableArray array];
-    for (NSString *scene in scenes) {
+    // 24 种风格里随机抽 9 种不同风格，每种再抽 1 套配色。
+    for (NSString *scene in [scenes subarrayWithRange:
+             NSMakeRange(0, MIN((NSUInteger)9, scenes.count))]) {
         NSArray *variants = byScene[scene];
         state = state * 1664525u + 1013904223u;
         [batch addObject:variants[(state >> 8) % variants.count]];
@@ -1117,6 +1254,456 @@ static void LCNPDrawScenery(CGContextRef ctx, NSString *themeID,
             CGFloat r = MAX(1.6, w * (0.004 + (state >> 8) % 55 / 10000.0));
             LCNPDrawDisc(ctx, CGPointMake(x, y), r,
                 [leafColors[i % 3] colorWithAlphaComponent:0.88]);
+        }
+    } else if ([themeID isEqualToString:@"desertDunes"]) {
+        LCNPDrawGlow(ctx, CGPointMake(w * 0.72, h * 0.30), w * 0.50,
+                     LCNPThemeColor(255, 190, 110));
+        LCNPDrawDisc(ctx, CGPointMake(w * 0.72, h * 0.30), w * 0.085,
+                     LCNPThemeColor(255, 238, 196));
+        const CGFloat far[] = {0, 0.62, 0.34, 0.52, 0.66, 0.62, 1.0, 0.54};
+        LCNPDrawRidge(ctx, w, h, far, 4, LCNPThemeColor(214, 140, 92));
+        const CGFloat mid[] = {0, 0.78, 0.38, 0.66, 0.74, 0.78, 1.0, 0.70};
+        LCNPDrawRidge(ctx, w, h, mid, 4, LCNPThemeColor(196, 112, 70));
+        const CGFloat near[] = {0, 0.94, 0.42, 0.82, 0.80, 0.94, 1.0, 0.88};
+        LCNPDrawRidge(ctx, w, h, near, 4, LCNPThemeColor(164, 84, 56));
+        // 仙人掌剪影
+        const CGFloat cactus[][2] = {{0.18, 0.92}, {0.86, 0.96}};
+        for (NSInteger i = 0; i < 2; i++) {
+            CGFloat cx = cactus[i][0] * w, by = cactus[i][1] * h;
+            CGFloat ch = h * (i == 0 ? 0.20 : 0.15);
+            UIBezierPath *body = [UIBezierPath bezierPath];
+            [body moveToPoint:CGPointMake(cx, by)];
+            [body addLineToPoint:CGPointMake(cx, by - ch)];
+            [body moveToPoint:CGPointMake(cx, by - ch * 0.55)];
+            [body addLineToPoint:CGPointMake(cx - w * 0.055, by - ch * 0.55)];
+            [body addLineToPoint:CGPointMake(cx - w * 0.055, by - ch * 0.78)];
+            [body moveToPoint:CGPointMake(cx, by - ch * 0.42)];
+            [body addLineToPoint:CGPointMake(cx + w * 0.055, by - ch * 0.42)];
+            [body addLineToPoint:CGPointMake(cx + w * 0.055, by - ch * 0.66)];
+            body.lineWidth = MAX(6.0, w * 0.022);
+            body.lineCapStyle = kCGLineCapRound;
+            CGContextSetStrokeColorWithColor(ctx, LCNPThemeColor(52, 72, 54).CGColor);
+            [body stroke];
+        }
+    } else if ([themeID isEqualToString:@"cityNight"]) {
+        LCNPDrawStars(ctx, w, h, 110, 13579, 0.50);
+        LCNPDrawGlow(ctx, CGPointMake(w * 0.80, h * 0.14), w * 0.30,
+                     LCNPThemeColor(200, 220, 255));
+        LCNPDrawDisc(ctx, CGPointMake(w * 0.80, h * 0.14), w * 0.05,
+                     LCNPThemeColor(240, 246, 255));
+        // 两层楼宇剪影 + 窗光
+        uint32_t state = 24681;
+        for (NSInteger layer = 0; layer < 2; layer++) {
+            CGFloat baseY = layer == 0 ? 0.86 : 1.0;
+            CGFloat x = -w * 0.02;
+            while (x < w) {
+                state = state * 1664525u + 1013904223u;
+                CGFloat bw = w * (0.10 + (state >> 8) % 90 / 1000.0);
+                state = state * 1664525u + 1013904223u;
+                CGFloat bh = h * ((layer == 0 ? 0.22 : 0.34) +
+                                  (state >> 8) % 160 / 1000.0);
+                CGContextSetFillColorWithColor(ctx,
+                    (layer == 0 ? LCNPThemeColor(30, 40, 86)
+                                : LCNPThemeColor(12, 16, 44)).CGColor);
+                CGContextFillRect(ctx, CGRectMake(x, baseY * h - bh, bw, bh));
+                for (NSInteger wy = 0; wy < 7; wy++) {
+                    for (NSInteger wx = 0; wx < 3; wx++) {
+                        state = state * 1664525u + 1013904223u;
+                        if ((state >> 8) % 100 < 42) continue;
+                        CGContextSetFillColorWithColor(ctx,
+                            [LCNPThemeColor(255, 214, 130)
+                                colorWithAlphaComponent:0.92].CGColor);
+                        CGContextFillRect(ctx, CGRectMake(
+                            x + bw * (0.16 + wx * 0.28),
+                            baseY * h - bh + bh * (0.08 + wy * 0.125),
+                            bw * 0.13, bh * 0.055));
+                    }
+                }
+                x += bw + w * 0.012;
+            }
+        }
+    } else if ([themeID isEqualToString:@"galaxyNebula"]) {
+        LCNPDrawGlow(ctx, CGPointMake(w * 0.30, h * 0.34), w * 0.72,
+                     LCNPThemeColor(190, 90, 220));
+        LCNPDrawGlow(ctx, CGPointMake(w * 0.74, h * 0.52), w * 0.66,
+                     LCNPThemeColor(80, 140, 255));
+        LCNPDrawGlow(ctx, CGPointMake(w * 0.52, h * 0.20), w * 0.50,
+                     LCNPThemeColor(255, 120, 190));
+        LCNPDrawStars(ctx, w, h, 240, 98765, 0.86);
+        const CGFloat hills[] = {0, 0.88, 0.30, 0.78, 0.60, 0.87, 0.84, 0.79, 1.0, 0.86};
+        LCNPDrawRidge(ctx, w, h, hills, 5, LCNPThemeColor(14, 10, 40));
+        LCNPDrawPines(ctx, w, h, 1.0, 0.11, 12, 1357, LCNPThemeColor(8, 6, 28));
+    } else if ([themeID isEqualToString:@"bambooMist"]) {
+        LCNPDrawGlow(ctx, CGPointMake(w * 0.76, h * 0.18), w * 0.44,
+                     LCNPThemeColor(240, 250, 210));
+        const CGFloat far[] = {0, 0.66, 0.34, 0.54, 0.68, 0.64, 1.0, 0.56};
+        LCNPDrawRidge(ctx, w, h, far, 4,
+            [LCNPThemeColor(70, 140, 124) colorWithAlphaComponent:0.66]);
+        CGContextSetFillColorWithColor(ctx,
+            [UIColor colorWithWhite:1.0 alpha:0.24].CGColor);
+        CGContextFillRect(ctx, CGRectMake(0, h * 0.58, w, h * 0.09));
+        // 竹竿 + 竹节 + 叶
+        uint32_t state = 11223;
+        for (NSInteger i = 0; i < 11; i++) {
+            state = state * 1664525u + 1013904223u;
+            CGFloat x = (i + 0.25 + (state >> 8) % 55 / 100.0) / 11.0 * w;
+            CGFloat top = h * (0.10 + (state >> 16) % 16 / 100.0);
+            CGFloat lw = MAX(4.0, w * (0.010 + (i % 3) * 0.003));
+            UIBezierPath *stalk = [UIBezierPath bezierPath];
+            [stalk moveToPoint:CGPointMake(x, h)];
+            [stalk addLineToPoint:CGPointMake(x + w * 0.012, top)];
+            stalk.lineWidth = lw;
+            CGContextSetStrokeColorWithColor(ctx,
+                (i % 2 ? LCNPThemeColor(34, 118, 88)
+                       : LCNPThemeColor(22, 92, 72)).CGColor);
+            [stalk stroke];
+            for (NSInteger j = 0; j < 5; j++) {
+                CGFloat y = top + (h - top) * (j + 1) / 6.0;
+                CGContextSetFillColorWithColor(ctx,
+                    [UIColor colorWithWhite:1.0 alpha:0.28].CGColor);
+                CGContextFillRect(ctx, CGRectMake(x - lw * 0.6, y, lw * 1.2, 2.0));
+                UIBezierPath *leaf = [UIBezierPath bezierPath];
+                [leaf moveToPoint:CGPointMake(x, y)];
+                CGFloat dir = (i + j) % 2 ? 1 : -1;
+                [leaf addQuadCurveToPoint:CGPointMake(x + dir * w * 0.11, y - h * 0.015)
+                             controlPoint:CGPointMake(x + dir * w * 0.06, y - h * 0.05)];
+                leaf.lineWidth = MAX(2.4, w * 0.007);
+                CGContextSetStrokeColorWithColor(ctx, LCNPThemeColor(46, 146, 102).CGColor);
+                [leaf stroke];
+            }
+        }
+        CGContextSetFillColorWithColor(ctx,
+            [UIColor colorWithWhite:1.0 alpha:0.16].CGColor);
+        CGContextFillRect(ctx, CGRectMake(0, h * 0.82, w, h * 0.10));
+    } else if ([themeID isEqualToString:@"lavenderField"]) {
+        LCNPDrawGlow(ctx, CGPointMake(w * 0.50, h * 0.34), w * 0.52,
+                     LCNPThemeColor(255, 216, 170));
+        LCNPDrawDisc(ctx, CGPointMake(w * 0.50, h * 0.34), w * 0.07,
+                     LCNPThemeColor(255, 244, 205));
+        LCNPDrawCloud(ctx, CGPointMake(w * 0.22, h * 0.16), w * 0.10,
+                      [UIColor colorWithWhite:1.0 alpha:0.85]);
+        LCNPDrawCloud(ctx, CGPointMake(w * 0.80, h * 0.22), w * 0.08,
+                      [UIColor colorWithWhite:1.0 alpha:0.75]);
+        const CGFloat hills[] = {0, 0.58, 0.34, 0.50, 0.68, 0.57, 1.0, 0.52};
+        LCNPDrawRidge(ctx, w, h, hills, 4, LCNPThemeColor(104, 160, 120));
+        // 花田透视行
+        CGContextSetFillColorWithColor(ctx, LCNPThemeColor(128, 96, 200).CGColor);
+        CGContextFillRect(ctx, CGRectMake(0, h * 0.62, w, h * 0.38));
+        for (NSInteger i = -4; i <= 4; i++) {
+            UIBezierPath *row = [UIBezierPath bezierPath];
+            [row moveToPoint:CGPointMake(w * 0.5 + i * w * 0.035, h * 0.62)];
+            [row addLineToPoint:CGPointMake(w * 0.5 + i * w * 0.17, h)];
+            row.lineWidth = MAX(3.0, w * 0.012);
+            CGContextSetStrokeColorWithColor(ctx,
+                [LCNPThemeColor(176, 140, 240) colorWithAlphaComponent:0.85].CGColor);
+            [row stroke];
+        }
+        uint32_t state = 33445;
+        for (NSInteger i = 0; i < 130; i++) {
+            state = state * 1664525u + 1013904223u;
+            CGFloat x = (state >> 8) % 1000 / 1000.0 * w;
+            state = state * 1664525u + 1013904223u;
+            CGFloat y = (0.64 + (state >> 8) % 1000 / 1000.0 * 0.34) * h;
+            LCNPDrawDisc(ctx, CGPointMake(x, y), MAX(1.6, w * 0.005),
+                [LCNPThemeColor(210, 180, 255) colorWithAlphaComponent:0.9]);
+        }
+    } else if ([themeID isEqualToString:@"snowForest"]) {
+        LCNPDrawGlow(ctx, CGPointMake(w * 0.24, h * 0.16), w * 0.44,
+                     LCNPThemeColor(255, 240, 200));
+        LCNPDrawDisc(ctx, CGPointMake(w * 0.24, h * 0.16), w * 0.06,
+                     LCNPThemeColor(255, 250, 225));
+        const CGFloat far[] = {0, 0.62, 0.30, 0.50, 0.58, 0.60, 0.84, 0.52, 1.0, 0.60};
+        LCNPDrawRidge(ctx, w, h, far, 5, LCNPThemeColor(150, 182, 222));
+        const CGFloat ground[] = {0, 0.84, 0.36, 0.76, 0.72, 0.84, 1.0, 0.78};
+        LCNPDrawRidge(ctx, w, h, ground, 4, LCNPThemeColor(240, 247, 255));
+        LCNPDrawPines(ctx, w, h, 0.88, 0.17, 9, 2468, LCNPThemeColor(36, 76, 92));
+        LCNPDrawPines(ctx, w, h, 1.0, 0.20, 7, 8642, LCNPThemeColor(24, 58, 76));
+        // 雪花
+        uint32_t state = 55555;
+        for (NSInteger i = 0; i < 150; i++) {
+            state = state * 1664525u + 1013904223u;
+            CGFloat x = (state >> 8) % 1000 / 1000.0 * w;
+            state = state * 1664525u + 1013904223u;
+            CGFloat y = (state >> 8) % 1000 / 1000.0 * h;
+            state = state * 1664525u + 1013904223u;
+            CGFloat r = 1.0 + (state >> 8) % 100 / 100.0 * 2.4;
+            LCNPDrawDisc(ctx, CGPointMake(x, y), r,
+                [UIColor colorWithWhite:1.0 alpha:0.85]);
+        }
+    } else if ([themeID isEqualToString:@"volcanoDusk"]) {
+        LCNPDrawStars(ctx, w, h, 70, 77777, 0.36);
+        LCNPDrawGlow(ctx, CGPointMake(w * 0.50, h * 0.46), w * 0.46,
+                     LCNPThemeColor(255, 120, 60));
+        // 火山锥
+        UIBezierPath *cone = [UIBezierPath bezierPath];
+        [cone moveToPoint:CGPointMake(-w * 0.05, h)];
+        [cone addLineToPoint:CGPointMake(w * 0.40, h * 0.44)];
+        [cone addLineToPoint:CGPointMake(w * 0.60, h * 0.44)];
+        [cone addLineToPoint:CGPointMake(w * 1.05, h)];
+        [cone closePath];
+        CGContextSetFillColorWithColor(ctx, LCNPThemeColor(52, 34, 58).CGColor);
+        [cone fill];
+        // 熔岩口与流淌
+        CGContextSetFillColorWithColor(ctx, LCNPThemeColor(255, 140, 60).CGColor);
+        CGContextFillEllipseInRect(ctx, CGRectMake(w * 0.40, h * 0.425, w * 0.20, h * 0.032));
+        const CGFloat lavaX[] = {0.46, 0.52, 0.57};
+        for (NSInteger i = 0; i < 3; i++) {
+            UIBezierPath *flow = [UIBezierPath bezierPath];
+            [flow moveToPoint:CGPointMake(w * lavaX[i], h * 0.45)];
+            [flow addQuadCurveToPoint:CGPointMake(w * (lavaX[i] + (i - 1) * 0.07), h * 0.86)
+                         controlPoint:CGPointMake(w * (lavaX[i] + 0.02), h * 0.66)];
+            flow.lineWidth = MAX(3.0, w * 0.010);
+            flow.lineCapStyle = kCGLineCapRound;
+            CGContextSetStrokeColorWithColor(ctx,
+                [LCNPThemeColor(255, 150, 70) colorWithAlphaComponent:0.95].CGColor);
+            [flow stroke];
+        }
+        LCNPDrawCloud(ctx, CGPointMake(w * 0.50, h * 0.32), w * 0.13,
+                      [LCNPThemeColor(120, 100, 130) colorWithAlphaComponent:0.75]);
+        LCNPDrawCloud(ctx, CGPointMake(w * 0.62, h * 0.24), w * 0.10,
+                      [LCNPThemeColor(150, 126, 152) colorWithAlphaComponent:0.65]);
+        LCNPDrawPines(ctx, w, h, 1.0, 0.10, 11, 9999, LCNPThemeColor(24, 16, 36));
+    } else if ([themeID isEqualToString:@"canyonRiver"]) {
+        LCNPDrawGlow(ctx, CGPointMake(w * 0.78, h * 0.14), w * 0.42,
+                     LCNPThemeColor(255, 236, 180));
+        LCNPDrawDisc(ctx, CGPointMake(w * 0.78, h * 0.14), w * 0.06,
+                     LCNPThemeColor(255, 250, 220));
+        // 两侧峡谷层岩
+        const CGFloat left[] = {0, 0.40, 0.30, 0.46, 0.36, 0.66, 0.30, 1.0};
+        LCNPDrawRidge(ctx, w, h, left, 4, LCNPThemeColor(196, 106, 72));
+        const CGFloat right[] = {0.70, 1.0, 0.66, 0.64, 0.72, 0.44, 1.0, 0.38};
+        LCNPDrawRidge(ctx, w, h, right, 4, LCNPThemeColor(176, 92, 64));
+        const CGFloat leftNear[] = {0, 0.62, 0.20, 0.68, 0.24, 1.0};
+        LCNPDrawRidge(ctx, w, h, leftNear, 3, LCNPThemeColor(150, 74, 54));
+        const CGFloat rightNear[] = {0.80, 1.0, 0.82, 0.66, 1.0, 0.60};
+        LCNPDrawRidge(ctx, w, h, rightNear, 3, LCNPThemeColor(138, 66, 50));
+        // 中央河流
+        UIBezierPath *river = [UIBezierPath bezierPath];
+        [river moveToPoint:CGPointMake(w * 0.44, h * 0.52)];
+        [river addQuadCurveToPoint:CGPointMake(w * 0.30, h)
+                      controlPoint:CGPointMake(w * 0.40, h * 0.76)];
+        [river addLineToPoint:CGPointMake(w * 0.72, h)];
+        [river addQuadCurveToPoint:CGPointMake(w * 0.58, h * 0.52)
+                      controlPoint:CGPointMake(w * 0.62, h * 0.76)];
+        [river closePath];
+        CGContextSetFillColorWithColor(ctx, LCNPThemeColor(64, 178, 206).CGColor);
+        [river fill];
+        LCNPDrawReflection(ctx, w, h, 0.51, 0.56, [UIColor whiteColor], 606);
+    } else if ([themeID isEqualToString:@"moonSea"]) {
+        LCNPDrawStars(ctx, w, h, 160, 31415, 0.56);
+        LCNPDrawGlow(ctx, CGPointMake(w * 0.50, h * 0.30), w * 0.56,
+                     LCNPThemeColor(210, 228, 255));
+        LCNPDrawDisc(ctx, CGPointMake(w * 0.50, h * 0.30), w * 0.115,
+                     LCNPThemeColor(242, 247, 255));
+        LCNPDrawDisc(ctx, CGPointMake(w * 0.465, h * 0.275), w * 0.020,
+                     [LCNPThemeColor(206, 220, 240) colorWithAlphaComponent:0.8]);
+        LCNPDrawDisc(ctx, CGPointMake(w * 0.54, h * 0.335), w * 0.015,
+                     [LCNPThemeColor(206, 220, 240) colorWithAlphaComponent:0.8]);
+        CGContextSetFillColorWithColor(ctx, LCNPThemeColor(16, 52, 102).CGColor);
+        CGContextFillRect(ctx, CGRectMake(0, h * 0.62, w, h * 0.38));
+        LCNPDrawReflection(ctx, w, h, 0.50, 0.64,
+                           LCNPThemeColor(220, 236, 255), 2718);
+        const CGFloat shore[] = {0, 0.96, 0.30, 0.90, 0.62, 0.96, 1.0, 0.92};
+        LCNPDrawRidge(ctx, w, h, shore, 4, LCNPThemeColor(8, 22, 52));
+    } else if ([themeID isEqualToString:@"rainbowValley"]) {
+        LCNPDrawCloud(ctx, CGPointMake(w * 0.20, h * 0.14), w * 0.10,
+                      [UIColor colorWithWhite:1.0 alpha:0.92]);
+        LCNPDrawCloud(ctx, CGPointMake(w * 0.82, h * 0.18), w * 0.09,
+                      [UIColor colorWithWhite:1.0 alpha:0.88]);
+        NSArray<UIColor *> *rainbow = @[LCNPThemeColor(244, 84, 84),
+            LCNPThemeColor(250, 156, 64), LCNPThemeColor(252, 216, 84),
+            LCNPThemeColor(92, 204, 120), LCNPThemeColor(72, 160, 240),
+            LCNPThemeColor(150, 110, 230)];
+        for (NSInteger i = 0; i < 6; i++) {
+            UIBezierPath *arc = [UIBezierPath bezierPathWithArcCenter:
+                CGPointMake(w * 0.5, h * 0.72)
+                radius:w * (0.52 - i * 0.045)
+                startAngle:M_PI endAngle:0 clockwise:YES];
+            arc.lineWidth = w * 0.042;
+            CGContextSetStrokeColorWithColor(ctx,
+                [rainbow[i] colorWithAlphaComponent:0.88].CGColor);
+            [arc stroke];
+        }
+        const CGFloat hills[] = {0, 0.80, 0.32, 0.68, 0.64, 0.79, 1.0, 0.70};
+        LCNPDrawRidge(ctx, w, h, hills, 4, LCNPThemeColor(84, 188, 110));
+        const CGFloat near[] = {0, 0.96, 0.40, 0.86, 0.76, 0.95, 1.0, 0.90};
+        LCNPDrawRidge(ctx, w, h, near, 4, LCNPThemeColor(52, 156, 88));
+        LCNPDrawPines(ctx, w, h, 0.94, 0.12, 8, 1212, LCNPThemeColor(30, 110, 66));
+    } else if ([themeID isEqualToString:@"neonGrid"]) {
+        LCNPDrawStars(ctx, w, h, 90, 42424, 0.44);
+        LCNPDrawGlow(ctx, CGPointMake(w * 0.50, h * 0.52), w * 0.62,
+                     LCNPThemeColor(255, 90, 170));
+        LCNPDrawDisc(ctx, CGPointMake(w * 0.50, h * 0.52), w * 0.20,
+                     LCNPThemeColor(255, 150, 110));
+        // 落日横纹切割
+        for (NSInteger i = 0; i < 5; i++) {
+            CGFloat y = h * (0.52 + i * 0.035);
+            CGContextSetFillColorWithColor(ctx,
+                [LCNPThemeColor(30, 12, 66) colorWithAlphaComponent:0.9].CGColor);
+            CGContextFillRect(ctx, CGRectMake(w * 0.28, y, w * 0.44,
+                                              MAX(2.0, h * 0.006 + i * 1.6)));
+        }
+        const CGFloat hills[] = {0, 0.66, 0.28, 0.58, 0.54, 0.65, 0.80, 0.57, 1.0, 0.64};
+        LCNPDrawRidge(ctx, w, h, hills, 5, LCNPThemeColor(24, 12, 56));
+        // 透视网格地面
+        CGContextSetFillColorWithColor(ctx, LCNPThemeColor(16, 8, 44).CGColor);
+        CGContextFillRect(ctx, CGRectMake(0, h * 0.70, w, h * 0.30));
+        for (NSInteger i = -6; i <= 6; i++) {
+            UIBezierPath *line = [UIBezierPath bezierPath];
+            [line moveToPoint:CGPointMake(w * 0.5 + i * w * 0.045, h * 0.70)];
+            [line addLineToPoint:CGPointMake(w * 0.5 + i * w * 0.20, h)];
+            line.lineWidth = MAX(1.4, w * 0.004);
+            CGContextSetStrokeColorWithColor(ctx,
+                [LCNPThemeColor(255, 80, 200) colorWithAlphaComponent:0.85].CGColor);
+            [line stroke];
+        }
+        for (NSInteger i = 0; i < 6; i++) {
+            CGFloat t = i / 6.0;
+            CGFloat y = h * (0.70 + t * t * 0.30);
+            UIBezierPath *line = [UIBezierPath bezierPath];
+            [line moveToPoint:CGPointMake(0, y)];
+            [line addLineToPoint:CGPointMake(w, y)];
+            line.lineWidth = MAX(1.4, w * 0.004);
+            CGContextSetStrokeColorWithColor(ctx,
+                [LCNPThemeColor(80, 220, 255) colorWithAlphaComponent:0.80].CGColor);
+            [line stroke];
+        }
+    } else if ([themeID isEqualToString:@"abstractGeo"]) {
+        LCNPDrawGlow(ctx, CGPointMake(w * 0.20, h * 0.18), w * 0.66,
+                     LCNPThemeColor(120, 170, 255));
+        LCNPDrawGlow(ctx, CGPointMake(w * 0.88, h * 0.84), w * 0.62,
+                     LCNPThemeColor(255, 150, 190));
+        const CGFloat circles[][3] = {{0.26, 0.30, 0.20}, {0.78, 0.24, 0.13},
+                                      {0.66, 0.62, 0.24}, {0.22, 0.78, 0.15}};
+        NSArray<UIColor *> *fills = @[LCNPThemeColor(255, 190, 90),
+            LCNPThemeColor(90, 220, 210), LCNPThemeColor(170, 130, 255),
+            LCNPThemeColor(255, 120, 150)];
+        for (NSInteger i = 0; i < 4; i++) {
+            LCNPDrawDisc(ctx, CGPointMake(w * circles[i][0], h * circles[i][1]),
+                         w * circles[i][2],
+                         [fills[i] colorWithAlphaComponent:0.55]);
+            UIBezierPath *ring = [UIBezierPath bezierPathWithArcCenter:
+                CGPointMake(w * circles[i][0], h * circles[i][1])
+                radius:w * circles[i][2] * 1.28 startAngle:0
+                endAngle:M_PI * 2 clockwise:YES];
+            ring.lineWidth = MAX(2.0, w * 0.006);
+            CGContextSetStrokeColorWithColor(ctx,
+                [UIColor colorWithWhite:1.0 alpha:0.55].CGColor);
+            [ring stroke];
+        }
+        UIBezierPath *tri = [UIBezierPath bezierPath];
+        [tri moveToPoint:CGPointMake(w * 0.50, h * 0.44)];
+        [tri addLineToPoint:CGPointMake(w * 0.30, h * 0.74)];
+        [tri addLineToPoint:CGPointMake(w * 0.72, h * 0.74)];
+        [tri closePath];
+        CGContextSetFillColorWithColor(ctx,
+            [UIColor colorWithWhite:1.0 alpha:0.20].CGColor);
+        [tri fill];
+        CGContextSetStrokeColorWithColor(ctx,
+            [UIColor colorWithWhite:1.0 alpha:0.65].CGColor);
+        tri.lineWidth = MAX(2.0, w * 0.006);
+        [tri stroke];
+    } else if ([themeID isEqualToString:@"oceanWave"]) {
+        LCNPDrawGlow(ctx, CGPointMake(w * 0.82, h * 0.14), w * 0.40,
+                     LCNPThemeColor(255, 240, 190));
+        LCNPDrawDisc(ctx, CGPointMake(w * 0.82, h * 0.14), w * 0.058,
+                     LCNPThemeColor(255, 250, 220));
+        LCNPDrawBirds(ctx, w, h,
+                      [LCNPThemeColor(30, 90, 140) colorWithAlphaComponent:0.7]);
+        // 层叠浪弧
+        NSArray<UIColor *> *waves = @[LCNPThemeColor(36, 140, 210),
+            LCNPThemeColor(28, 118, 196), LCNPThemeColor(20, 96, 176),
+            LCNPThemeColor(14, 74, 152)];
+        for (NSInteger i = 0; i < 4; i++) {
+            CGFloat top = 0.46 + i * 0.14;
+            const CGFloat pts[] = {0, top + 0.10, 0.26, top - 0.06,
+                                   0.52, top + 0.08, 0.78, top - 0.04, 1.0, top + 0.08};
+            LCNPDrawRidge(ctx, w, h, pts, 5, waves[i]);
+            // 浪尖泡沫
+            uint32_t state = 8000 + i * 111;
+            for (NSInteger j = 0; j < 26; j++) {
+                state = state * 1664525u + 1013904223u;
+                CGFloat x = (state >> 8) % 1000 / 1000.0 * w;
+                CGFloat y = h * (top + 0.01 + (state >> 16) % 50 / 1000.0);
+                LCNPDrawDisc(ctx, CGPointMake(x, y), MAX(1.6, w * 0.006),
+                    [UIColor colorWithWhite:1.0 alpha:0.85]);
+            }
+        }
+        // 卷浪
+        UIBezierPath *curl = [UIBezierPath bezierPathWithArcCenter:
+            CGPointMake(w * 0.30, h * 0.44) radius:w * 0.20
+            startAngle:M_PI * 0.9 endAngle:M_PI * 2.15 clockwise:YES];
+        curl.lineWidth = w * 0.075;
+        curl.lineCapStyle = kCGLineCapRound;
+        CGContextSetStrokeColorWithColor(ctx, LCNPThemeColor(52, 170, 228).CGColor);
+        [curl stroke];
+        UIBezierPath *foam = [UIBezierPath bezierPathWithArcCenter:
+            CGPointMake(w * 0.30, h * 0.44) radius:w * 0.245
+            startAngle:M_PI * 1.05 endAngle:M_PI * 2.05 clockwise:YES];
+        foam.lineWidth = w * 0.030;
+        foam.lineCapStyle = kCGLineCapRound;
+        CGContextSetStrokeColorWithColor(ctx,
+            [UIColor colorWithWhite:1.0 alpha:0.92].CGColor);
+        [foam stroke];
+    } else if ([themeID isEqualToString:@"waterfallCliff"]) {
+        LCNPDrawGlow(ctx, CGPointMake(w * 0.50, h * 0.16), w * 0.48,
+                     LCNPThemeColor(240, 250, 220));
+        const CGFloat left[] = {0, 0.34, 0.34, 0.40, 0.38, 1.0};
+        LCNPDrawRidge(ctx, w, h, left, 3, LCNPThemeColor(44, 110, 96));
+        const CGFloat right[] = {0.62, 1.0, 0.64, 0.40, 1.0, 0.34};
+        LCNPDrawRidge(ctx, w, h, right, 3, LCNPThemeColor(36, 96, 86));
+        // 瀑布水幕
+        CGContextSetFillColorWithColor(ctx,
+            [LCNPThemeColor(210, 242, 250) colorWithAlphaComponent:0.92].CGColor);
+        CGContextFillRect(ctx, CGRectMake(w * 0.40, h * 0.38, w * 0.20, h * 0.46));
+        uint32_t state = 60606;
+        for (NSInteger i = 0; i < 22; i++) {
+            state = state * 1664525u + 1013904223u;
+            CGFloat x = w * (0.41 + (state >> 8) % 180 / 1000.0);
+            UIBezierPath *streak = [UIBezierPath bezierPath];
+            [streak moveToPoint:CGPointMake(x, h * 0.40)];
+            [streak addLineToPoint:CGPointMake(x, h * 0.82)];
+            streak.lineWidth = MAX(1.6, w * 0.005);
+            CGContextSetStrokeColorWithColor(ctx,
+                [UIColor colorWithWhite:1.0 alpha:0.75].CGColor);
+            [streak stroke];
+        }
+        // 潭面与水雾
+        CGContextSetFillColorWithColor(ctx, LCNPThemeColor(52, 170, 190).CGColor);
+        CGContextFillEllipseInRect(ctx, CGRectMake(-w * 0.10, h * 0.80, w * 1.20, h * 0.26));
+        LCNPDrawCloud(ctx, CGPointMake(w * 0.50, h * 0.84), w * 0.16,
+                      [UIColor colorWithWhite:1.0 alpha:0.55]);
+        LCNPDrawPines(ctx, w, h, 0.42, 0.09, 6, 3131, LCNPThemeColor(24, 76, 66));
+    } else if ([themeID isEqualToString:@"sunflowerField"]) {
+        LCNPDrawGlow(ctx, CGPointMake(w * 0.50, h * 0.26), w * 0.54,
+                     LCNPThemeColor(255, 238, 170));
+        LCNPDrawDisc(ctx, CGPointMake(w * 0.50, h * 0.26), w * 0.075,
+                     LCNPThemeColor(255, 250, 215));
+        LCNPDrawCloud(ctx, CGPointMake(w * 0.20, h * 0.14), w * 0.10,
+                      [UIColor colorWithWhite:1.0 alpha:0.92]);
+        LCNPDrawCloud(ctx, CGPointMake(w * 0.82, h * 0.18), w * 0.08,
+                      [UIColor colorWithWhite:1.0 alpha:0.85]);
+        const CGFloat hills[] = {0, 0.60, 0.34, 0.52, 0.68, 0.59, 1.0, 0.54};
+        LCNPDrawRidge(ctx, w, h, hills, 4, LCNPThemeColor(110, 190, 110));
+        CGContextSetFillColorWithColor(ctx, LCNPThemeColor(88, 168, 84).CGColor);
+        CGContextFillRect(ctx, CGRectMake(0, h * 0.64, w, h * 0.36));
+        // 向日葵：茎 + 花瓣盘 + 花心，近大远小
+        uint32_t state = 71717;
+        for (NSInteger i = 0; i < 42; i++) {
+            state = state * 1664525u + 1013904223u;
+            CGFloat x = (state >> 8) % 1000 / 1000.0 * w;
+            state = state * 1664525u + 1013904223u;
+            CGFloat t = (state >> 8) % 1000 / 1000.0;
+            CGFloat y = (0.68 + t * 0.28) * h;
+            CGFloat r = w * (0.016 + t * 0.030);
+            UIBezierPath *stem = [UIBezierPath bezierPath];
+            [stem moveToPoint:CGPointMake(x, y + r * 2.4)];
+            [stem addLineToPoint:CGPointMake(x, y)];
+            stem.lineWidth = MAX(2.0, r * 0.22);
+            CGContextSetStrokeColorWithColor(ctx, LCNPThemeColor(44, 130, 62).CGColor);
+            [stem stroke];
+            LCNPDrawDisc(ctx, CGPointMake(x, y), r, LCNPThemeColor(252, 196, 44));
+            LCNPDrawDisc(ctx, CGPointMake(x, y), r * 0.52, LCNPThemeColor(120, 76, 36));
         }
     } else { // minimalGradient：只留渐变 + 两团柔光，无图形元素。
         LCNPDrawGlow(ctx, CGPointMake(w * 0.18, h * 0.16), w * 0.75,
@@ -5985,7 +6572,7 @@ titleForHeaderInSection:(NSInteger)section {
 - (NSString *)tableView:(UITableView *)tableView
 titleForFooterInSection:(NSInteger)section {
     if (section == 0) {
-        return @"内置壁纸每天随机 9 套，点右上「换一批」再抽 9 套；点主题立即换桌面背景并记住选择，同时清除相册图片；"
+        return @"内置壁纸共 24 种风格 72 套，每天随机 9 套不同风格，点右上「换一批」再抽 9 套；点主题立即换桌面背景并记住选择，同时清除相册图片；"
                @"从相册选图则取消主题。恢复默认回到原渐变。";
     }
     if (section == 2) {
@@ -6014,7 +6601,7 @@ heightForRowAtIndexPath:(NSIndexPath *)indexPath {
     }
     if (indexPath.section == 2) return 76.0;
     if (indexPath.section == 1 && indexPath.row == 0 &&
-        [LCNPSettings hasCustomWallpaper]) return 196.0;
+        [LCNPSettings hasCustomWallpaper]) return 266.0;
     return UITableViewAutomaticDimension;
 }
 
@@ -6209,7 +6796,7 @@ heightForRowAtIndexPath:(NSIndexPath *)indexPath {
                 cell.contentView.trailingAnchor constant:-16.0],
             [preview.topAnchor constraintEqualToAnchor:
                 cell.contentView.topAnchor constant:12.0],
-            [preview.heightAnchor constraintEqualToConstant:150.0],
+            [preview.heightAnchor constraintEqualToConstant:220.0],
             [caption.leadingAnchor constraintEqualToAnchor:
                 cell.contentView.leadingAnchor constant:16.0],
             [caption.trailingAnchor constraintEqualToAnchor:
@@ -6239,7 +6826,7 @@ heightForRowAtIndexPath:(NSIndexPath *)indexPath {
             [LCNPSettings hasCustomWallpaper]
                 ? @"已设置图片，点按更换" : @"用自己的图片作桌面背景，支持动态 GIF");
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-    } else if (indexPath.row == 1) {
+    } else if (actionRow == 1) {
         LCNPConfigureNativeCell(cell,
             LCNPSymbolSquareImage(@"folder",
                 [UIColor systemBlueColor]),
