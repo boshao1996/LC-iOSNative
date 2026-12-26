@@ -3523,7 +3523,7 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
     dispatch_once(&onceToken, ^{
         model = [[LCNPAppModel alloc] init];
         model.folderName = @"__LCNPSources__.app";
-        model.displayName = @"源";
+        model.displayName = @"源页";
         model.bundleId = @"com.lcnp.sources";
         model.versionString = LCNPVersion;
         model.isPluginSources = YES;
@@ -4959,7 +4959,7 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
     [actions addObject:[self glassMenuActionWithTitle:
         member.isPluginSettings ? @"打开设置"
             : (member.isPluginAppStore ? @"打开 App 更新"
-            : (member.isPluginSources ? @"打开源"
+            : (member.isPluginSources ? @"打开源页"
             : (member.isPluginModules ? @"打开模块" : @"打开")))
         symbol:@"arrow.up.forward.app" destructive:NO handler:^{
         [weakSelf closeFolderOverlayAnimated:NO];
@@ -6815,7 +6815,7 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
             [weakSelf selectTab:4];
         }]];
     } else if (app.isPluginSources) {
-        [actions addObject:[self glassMenuActionWithTitle:@"打开源"
+        [actions addObject:[self glassMenuActionWithTitle:@"打开源页"
             symbol:@"books.vertical.fill" destructive:NO handler:^{
             [weakSelf exitEditMode];
             [weakSelf selectTab:1];

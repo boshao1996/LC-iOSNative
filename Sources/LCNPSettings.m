@@ -1566,7 +1566,7 @@ static void LCNPApplyNativeTableStyle(UITableViewController *controller,
     // 导航栈原生标题：设置根页大标题，源/模块子页小标题+系统返回。
     controller.tableView.tableHeaderView = nil;
     controller.navigationItem.largeTitleDisplayMode =
-        ([title isEqualToString:@"设置"] || [title isEqualToString:@"源"] || [title isEqualToString:@"模块"])
+        ([title isEqualToString:@"设置"] || ([title isEqualToString:@"源"] || [title isEqualToString:@"源页"]) || [title isEqualToString:@"模块"])
             ? UINavigationItemLargeTitleDisplayModeAlways
             : UINavigationItemLargeTitleDisplayModeNever;
     controller.tableView.sectionHeaderTopPadding = 18.0;
@@ -1675,12 +1675,6 @@ didCompleteWithError:(NSError *)error {
 
 /// 壁纸与背景页：内置壁纸网格 + 自定义图片 + 恢复默认。
 @interface LCNPWallpaperThemeViewController : UITableViewController
-@end
-
-/// 外观设置子页：只剩主题与深浅（日夜间模式、动态颜色、
-/// 卡片智能取色）。壁纸与背景、桌面布局、布局密度已移到
-/// 设置主页外观区独立行，不再进子页。
-@interface LCNPAppearanceSettingsViewController : UITableViewController
 @end
 
 /// 高级设置子页：宿主原生项（免 JIT 模式/多任务/杂项/JIT/存储）
@@ -2169,182 +2163,6 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
 }
 
 @end
-
-#pragma mark - 外观设置（主题与深浅）
-
-
-@implementation LCNPAppearanceSettingsViewController
-
-- (instancetype)init {
-    return [super initWithStyle:UITableViewStyleInsetGrouped];
-}
-
-- (void)viewDidLoad {
-    [super viewDidLoad];
-    LCNPApplyNativeTableStyle(self, @"外观设置");
-}
-
-- (void)viewWillAppear:(BOOL)animated {
-    [super viewWillAppear:animated];
-    [self.tableView reloadData];
-}
-
-/// 应用组 defaults 全文件统一入口：宿主 appGroupUserDefault
-/// 优先（pluginDefaults），与原生行 store=group 同一套，
-/// 不再另开 suite 域分落两处。
-- (NSUserDefaults *)groupDefaults {
-    return [LCNPEnv pluginDefaults];
-}
-
-- (BOOL)groupBoolForKey:(NSString *)key defaultValue:(BOOL)def {
-    id value = [[self groupDefaults] objectForKey:key];
-    return [value isKindOfClass:[NSNumber class]]
-        ? [value boolValue] : def;
-}
-
-- (void)handleGroupToggle:(UISwitch *)sender {
-    // 动态颜色 dynamicColors，与宿主原生设置同一套 group 键，
-    // 不另建存储。深色模式图标入口已去掉。
-    NSString *key = @"dynamicColors";
-    NSUserDefaults *group = [self groupDefaults];
-    [group setBool:sender.isOn forKey:key];
-    [group synchronize];
-    [[LCNPDesktopManager sharedManager] applyModuleSettings];
-}
-
-- (void)handleCardSmartTintSwitch:(UISwitch *)sender {
-    [LCNPSettings setCardSmartTintEnabled:sender.isOn];
-    [[LCNPDesktopManager sharedManager] applyModuleSettings];
-}
-
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
-    return 1;
-}
-
-- (NSString *)tableView:(UITableView *)tableView
-titleForHeaderInSection:(NSInteger)section {
-    return @"主题与深浅";
-}
-
-- (NSString *)tableView:(UITableView *)tableView
-titleForFooterInSection:(NSInteger)section {
-    return @"主题色由动态颜色与卡片智能取色统一管理，"
-           @"App 横幅的颜色随图标动态变化。";
-}
-
-- (NSInteger)tableView:(UITableView *)tableView
- numberOfRowsInSection:(NSInteger)section {
-    return 3;
-}
-
-- (UITableViewCell *)tableView:(UITableView *)tableView
-         cellForRowAtIndexPath:(NSIndexPath *)indexPath {
-    UITableViewCell *cell = LCNPCell(tableView, @"LCNPAppearanceCell",
-                                     UITableViewCellStyleSubtitle);
-    cell.accessoryView = nil;
-    cell.accessoryType = UITableViewCellAccessoryNone;
-    cell.selectionStyle = UITableViewCellSelectionStyleDefault;
-    NSInteger section = indexPath.section;
-    NSInteger row = indexPath.row;
-    if (section == 0 && row == 0) {
-        LCNPConfigureNativeCell(cell,
-            LCNPSymbolSquareImage(@"moon.stars.fill",
-                [UIColor systemIndigoColor]),
-            @"日夜间模式",
-            LCNPAppearanceModeName(LCNPAppearanceModeCurrent()));
-        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-    } else if (section == 0 && row == 1) {
-        LCNPConfigureNativeCell(cell,
-            LCNPSymbolSquareImage(@"paintpalette.fill",
-                [UIColor systemPinkColor]),
-            @"动态颜色",
-            @"横幅与界面随图标主色变化");
-        UISwitch *toggle = [[UISwitch alloc] init];
-        toggle.on = [self groupBoolForKey:@"dynamicColors"
-                             defaultValue:YES];
-        [toggle addTarget:self action:@selector(handleGroupToggle:)
-            forControlEvents:UIControlEventValueChanged];
-        cell.accessoryView = toggle;
-        cell.selectionStyle = UITableViewCellSelectionStyleNone;
-    } else if (section == 0 && row == 2) {
-        LCNPConfigureNativeCell(cell,
-            LCNPSymbolSquareImage(@"paintpalette.fill",
-                [UIColor systemPurpleColor]),
-            @"卡片智能取色",
-            @"网格卡片按应用图标主色染色，极简图标桌面不受影响");
-        UISwitch *toggle = [[UISwitch alloc] init];
-        toggle.on = [LCNPSettings cardSmartTintEnabled];
-        [toggle addTarget:self
-                   action:@selector(handleCardSmartTintSwitch:)
-            forControlEvents:UIControlEventValueChanged];
-        cell.accessoryView = toggle;
-        cell.selectionStyle = UITableViewCellSelectionStyleNone;
-    }
-    return cell;
-}
-
-- (void)presentChoiceSheetTitle:(NSString *)title
-                        message:(NSString *)message
-                          names:(NSArray<NSString *> *)names
-                        current:(NSInteger)current
-                      indexPath:(NSIndexPath *)indexPath
-                         handler:(void (^)(NSInteger))handler {
-    UIAlertController *sheet = [UIAlertController
-        alertControllerWithTitle:title message:message
-                  preferredStyle:UIAlertControllerStyleActionSheet];
-    for (NSInteger i = 0; i < (NSInteger)names.count; i++) {
-        NSString *name = names[i];
-        if (current == i) name = [@"✓ " stringByAppendingString:name];
-        [sheet addAction:[UIAlertAction actionWithTitle:name
-            style:UIAlertActionStyleDefault
-            handler:^(UIAlertAction *action) { handler(i); }]];
-    }
-    [sheet addAction:[UIAlertAction actionWithTitle:@"取消"
-        style:UIAlertActionStyleCancel handler:nil]];
-    sheet.popoverPresentationController.sourceView = self.tableView;
-    sheet.popoverPresentationController.sourceRect =
-        [self.tableView rectForRowAtIndexPath:indexPath];
-    [self presentViewController:sheet animated:YES completion:nil];
-}
-
-- (void)tableView:(UITableView *)tableView
-didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
-    [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    @try {
-        NSInteger section = indexPath.section;
-        NSInteger row = indexPath.row;
-        __weak typeof(self) weakSelf = self;
-        if (section == 0 && row == 0) {
-            NSMutableArray<NSString *> *names = [NSMutableArray array];
-            NSArray<NSNumber *> *modes = @[@(LCNPAppearanceModeSystem),
-                                           @(LCNPAppearanceModeLight),
-                                           @(LCNPAppearanceModeDark)];
-            NSInteger current = 0;
-            for (NSInteger i = 0; i < (NSInteger)modes.count; i++) {
-                LCNPAppearanceMode mode =
-                    (LCNPAppearanceMode)modes[i].integerValue;
-                [names addObject:LCNPAppearanceModeName(mode)];
-                if (LCNPAppearanceModeCurrent() == mode) current = i;
-            }
-            [self presentChoiceSheetTitle:@"日夜间模式"
-                message:@"只作用于插件桌面与界面，不改应用本身"
-                  names:names current:current indexPath:indexPath
-                handler:^(NSInteger i) {
-                    LCNPSetAppearanceMode(
-                        (LCNPAppearanceMode)modes[i].integerValue);
-                    [[LCNPDesktopManager sharedManager]
-                        applyModuleSettings];
-                    [weakSelf.tableView reloadData];
-                }];
-            return;
-        }
-    } @catch (NSException *exception) {
-        LCNPShowAlert(self, @"操作失败", @"刚才的操作没完成，请重试。");
-    }
-}
-
-@end
-
 
 @interface LCNPSettingsViewController () <UIDocumentPickerDelegate>
 @property (nonatomic, assign) BOOL checkingUpdate;
@@ -2872,11 +2690,25 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [self.tableView reloadData];
 }
 
+- (void)handleDynamicColorsSwitch:(UISwitch *)sender {
+    // 动态颜色 dynamicColors，与宿主原生设置同一套 group 键。
+    NSUserDefaults *group = [LCNPEnv pluginDefaults];
+    [group setBool:sender.isOn forKey:@"dynamicColors"];
+    [group synchronize];
+    [[LCNPDesktopManager sharedManager] applyModuleSettings];
+}
+
+- (void)handleCardSmartTintSwitch:(UISwitch *)sender {
+    [LCNPSettings setCardSmartTintEnabled:sender.isOn];
+    [[LCNPDesktopManager sharedManager] applyModuleSettings];
+}
+
 #pragma mark 表格
 
 // 设置主页只放插件自己的：功能开关（含多任务管理、
-// 高级设置入口）/ 外观区（外观设置、壁纸与背景、
-// 桌面布局/布局密度）/ 关于更新（更新与关于合并一区）。
+// 高级设置入口）/ 外观布局区（日夜间模式、动态颜色、
+// 卡片智能取色、壁纸与背景、桌面布局/布局密度）/
+// 关于更新（更新与关于合并一区）。
 // 多任务管理、高级设置不单独分区，都在功能开关区内。
 // 原生项（宿主免 JIT 模式/多任务/杂项/JIT/存储）集中在
 // 「高级设置」子页，不直接平铺在主页；免 JIT 模式在最上。
@@ -2899,7 +2731,8 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     // 主页 0 功能开关（悬浮球/进应用动画/多任务管理/
     // 高级设置/后台保活/Dock/搜索/GitHub加速/当前代理/
     // 隐藏应用）/ 1 外观
-    // （外观设置/壁纸与背景/桌面布局/布局密度）/ 2 关于更新
+    // （日夜间模式/动态颜色/卡片智能取色/壁纸与背景/
+    // 桌面布局/布局密度）/ 2 关于更新
     // （LC 原生界面/插件介绍在前、更新行在中间、
     // 反馈Bug联系VX 最后）。主页不再单独
     // 高级设置/关于分区。
@@ -2983,7 +2816,7 @@ titleForFooterInSection:(NSInteger)section {
         return @"开关即时生效。长按后台保活设置时长与省电保护。";
     }
     if (section == 1) {
-        return @"外观设置只管主题与深浅，壁纸与桌面布局/密度在主页直接选。";
+        return @"主题色由动态颜色与卡片智能取色统一管理，App 横幅的颜色随图标动态变化。";
     }
     return nil;
 }
@@ -3008,7 +2841,7 @@ titleForFooterInSection:(NSInteger)section {
         // + GitHub 加速/当前代理 + 隐藏应用说明（最下）。
         return 10;
     }
-    if (section == 1) return 4;
+    if (section == 1) return 6;
     // 关于更新：LC 原生界面/插件介绍 + 更新行 + 反馈Bug联系VX。
     return (NSInteger)[self updateRows].count + 3;
 }
@@ -3087,13 +2920,45 @@ titleForFooterInSection:(NSInteger)section {
         return cell;
     }
     if (indexPath.section == 1) {
+        // 日夜间模式/动态颜色/卡片智能取色直接在主页，
+        // 不再进外观设置子页；键与即时生效不变。
         if (indexPath.row == 0) {
+            LCNPConfigureNativeCell(cell,
+                LCNPSymbolSquareImage(@"moon.stars.fill",
+                    [UIColor systemIndigoColor]),
+                @"日夜间模式",
+                LCNPAppearanceModeName(LCNPAppearanceModeCurrent()));
+            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        } else if (indexPath.row == 1) {
             LCNPConfigureNativeCell(cell,
                 LCNPSymbolSquareImage(@"paintpalette.fill",
                     [UIColor systemPinkColor]),
-                @"外观设置",
-                LCNPAppearanceModeName(LCNPAppearanceModeCurrent()));
-        } else if (indexPath.row == 1) {
+                @"动态颜色",
+                @"横幅与界面随图标主色变化");
+            UISwitch *toggle = [[UISwitch alloc] init];
+            id value = [[LCNPEnv pluginDefaults]
+                objectForKey:@"dynamicColors"];
+            toggle.on = [value isKindOfClass:[NSNumber class]]
+                ? [value boolValue] : YES;
+            [toggle addTarget:self
+                       action:@selector(handleDynamicColorsSwitch:)
+                forControlEvents:UIControlEventValueChanged];
+            cell.accessoryView = toggle;
+            cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        } else if (indexPath.row == 2) {
+            LCNPConfigureNativeCell(cell,
+                LCNPSymbolSquareImage(@"paintpalette.fill",
+                    [UIColor systemPurpleColor]),
+                @"卡片智能取色",
+                @"网格卡片按应用图标主色染色，极简图标桌面不受影响");
+            UISwitch *toggle = [[UISwitch alloc] init];
+            toggle.on = [LCNPSettings cardSmartTintEnabled];
+            [toggle addTarget:self
+                       action:@selector(handleCardSmartTintSwitch:)
+                forControlEvents:UIControlEventValueChanged];
+            cell.accessoryView = toggle;
+            cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        } else if (indexPath.row == 3) {
             NSString *themeName =
                 [LCNPSettings selectedWallpaperThemeName];
             LCNPConfigureNativeCell(cell,
@@ -3106,13 +2971,15 @@ titleForFooterInSection:(NSInteger)section {
                         ? [NSString stringWithFormat:
                             @"内置壁纸 · %@", themeName]
                         : @"内置壁纸、自定义图片与恢复默认"));
-        } else if (indexPath.row == 2) {
+            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        } else if (indexPath.row == 4) {
             LCNPConfigureNativeCell(cell,
                 LCNPSymbolSquareImage(@"square.grid.2x2.fill",
                     [UIColor systemBlueColor]),
                 @"桌面布局",
                 [LCNPSettings nameForDesktopLayoutMode:
                     [LCNPSettings desktopLayoutMode]]);
+            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         } else {
             LCNPConfigureNativeCell(cell,
                 LCNPSymbolSquareImage(@"rectangle.grid.1x2.fill",
@@ -3120,8 +2987,8 @@ titleForFooterInSection:(NSInteger)section {
                 @"布局密度",
                 [LCNPSettings nameForDesktopLayoutDensity:
                     [LCNPSettings desktopLayoutDensity]]);
+            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         }
-        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         return cell;
     }
     if (indexPath.section == 2 && indexPath.row == 0) {
@@ -3415,16 +3282,16 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
             return;
         }
         if (indexPath.section == 1) {
-            if (indexPath.row == 1) {
+            if (indexPath.row == 3) {
                 LCNPWallpaperThemeViewController *themes =
                     [[LCNPWallpaperThemeViewController alloc] init];
                 [self.navigationController pushViewController:themes
                                                      animated:YES];
                 return;
             }
-            if (indexPath.row == 2 || indexPath.row == 3) {
+            if (indexPath.row == 4 || indexPath.row == 5) {
                 // 桌面布局/布局密度主页直接选，不进子页。
-                BOOL isLayout = indexPath.row == 2;
+                BOOL isLayout = indexPath.row == 4;
                 NSArray<NSNumber *> *values = isLayout
                     ? @[@(LCNPDesktopLayoutModeSanHeYiGrid),
                         @(LCNPDesktopLayoutModeNative)]
@@ -3483,10 +3350,48 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
                                  completion:nil];
                 return;
             }
-            LCNPAppearanceSettingsViewController *appearance =
-                [[LCNPAppearanceSettingsViewController alloc] init];
-            [self.navigationController pushViewController:appearance
-                                                 animated:YES];
+            // 日夜间模式主页直接选，不进子页。
+            NSMutableArray<NSString *> *names = [NSMutableArray array];
+            NSArray<NSNumber *> *modes = @[@(LCNPAppearanceModeSystem),
+                                           @(LCNPAppearanceModeLight),
+                                           @(LCNPAppearanceModeDark)];
+            NSInteger current = 0;
+            for (NSInteger i = 0; i < (NSInteger)modes.count; i++) {
+                LCNPAppearanceMode mode =
+                    (LCNPAppearanceMode)modes[i].integerValue;
+                [names addObject:LCNPAppearanceModeName(mode)];
+                if (LCNPAppearanceModeCurrent() == mode) current = i;
+            }
+            UIAlertController *sheet = [UIAlertController
+                alertControllerWithTitle:@"日夜间模式"
+                message:@"只作用于插件桌面与界面，不改应用本身"
+                preferredStyle:UIAlertControllerStyleActionSheet];
+            __weak typeof(self) weakSelf = self;
+            for (NSInteger i = 0; i < (NSInteger)names.count; i++) {
+                NSString *name = names[i];
+                if (current == i) {
+                    name = [@"✓ " stringByAppendingString:name];
+                }
+                NSInteger value = modes[i].integerValue;
+                [sheet addAction:[UIAlertAction
+                    actionWithTitle:name
+                    style:UIAlertActionStyleDefault
+                    handler:^(UIAlertAction *action) {
+                        LCNPSetAppearanceMode(
+                            (LCNPAppearanceMode)value);
+                        [[LCNPDesktopManager sharedManager]
+                            applyModuleSettings];
+                        [weakSelf.tableView reloadData];
+                    }]];
+            }
+            [sheet addAction:[UIAlertAction
+                actionWithTitle:@"取消"
+                style:UIAlertActionStyleCancel handler:nil]];
+            sheet.popoverPresentationController.sourceView = tableView;
+            sheet.popoverPresentationController.sourceRect =
+                [tableView rectForRowAtIndexPath:indexPath];
+            [self presentViewController:sheet animated:YES
+                             completion:nil];
             return;
         }
         if (indexPath.section == 2 && indexPath.row == 0) {
@@ -7617,7 +7522,7 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
 
 // 多任务、杂项、存储三区全部写 LC 同一 defaults
 // （standard 或应用组，键名原样），行定义与读写口径不变，
-// 由「原生设置」子页集中承载（动态颜色在外观设置子页）。
+// 由「原生设置」子页集中承载（动态颜色在主页外观布局区）。
 @implementation LCNPSettingsViewController (LCNPMergedNativeSettings)
 
 /// 后台统计可清大小，算完回主线程刷新存储行。
@@ -9930,7 +9835,7 @@ heightForRowAtIndexPath:(NSIndexPath *)indexPath {
             cancel.attributes = UIMenuElementAttributesDestructive |
                 (jobID.length > 0 ? 0 : UIMenuElementAttributesDisabled);
             if (jobID.length == 0) {
-                cancel.subtitle = @"无法确定对应任务，请到源取消";
+                cancel.subtitle = @"无法确定对应任务，请到源页取消";
             }
             [actions addObject:cancel];
         }
@@ -10302,9 +10207,9 @@ heightForRowAtIndexPath:(NSIndexPath *)indexPath {
         LCNPShowAlert(self, @"需解锁",
             sourceName.length > 0
                 ? [NSString stringWithFormat:
-                      @"该更新来自锁定源「%@」，请先到「源」中解锁该源，再回来更新。",
+                      @"该更新来自锁定源「%@」，请先到「源页」中解锁该源，再回来更新。",
                       sourceName]
-                : @"该更新来自锁定源，请先到「源」中解锁该源，再回来更新。");
+                : @"该更新来自锁定源，请先到「源页」中解锁该源，再回来更新。");
         return;
     }
     if ([self.pendingUpdateBundleIDs containsObject:rowKey]) return;

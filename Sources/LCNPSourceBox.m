@@ -4253,7 +4253,7 @@ static NSDictionary *LCNPSBParseDownloadLink(NSString *raw, NSString **errorMess
             }
             if ([direct.pathExtension.lowercaseString isEqualToString:@"json"]) {
                 if (errorMessage != NULL) {
-                    *errorMessage = @"这是源链接，不是 IPA。请到「源」里添加这个源";
+                    *errorMessage = @"这是源链接，不是 IPA。请到「源页」里添加这个源";
                 }
                 return nil;
             }
@@ -12967,7 +12967,7 @@ didCompleteWithError:(NSError *)error {
                         values:@{
                             @"dispatchState": @"failed",
                             @"dispatchMessage": targetAmbiguous
-                                ? @"没认准已装应用（同包名/同名有多份），已停止安装防装成第二份，请到源对准那份重新更新"
+                                ? @"没认准已装应用（同包名/同名有多份），已停止安装防装成第二份，请到源页对准那份重新更新"
                                 : @"安装包包名解析/改包失败，已停止安装防装成第二份，点重试可重新发送安装",
                         }];
                     [strongSelf clearDispatchingIfJobID:jobID];
@@ -15314,7 +15314,7 @@ static UILabel *LCNPSBSourceChipLabel(NSString *text, UIColor *tint, BOOL compac
     _sortButtons = [NSMutableArray array];
     _layoutButtons = [NSMutableArray array];
     self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
-    NSArray<NSString *> *titles = @[@"源", @"应用", @"更新", @"下载"];
+    NSArray<NSString *> *titles = @[@"源页", @"应用", @"更新", @"下载"];
     for (NSInteger i = 0; i < 4; i++) {
         UIView *pageView = [self buildPage:i title:titles[i]];
         pageView.alpha = i == 0 ? 1.0 : 0.0;
@@ -16410,7 +16410,7 @@ static UILabel *LCNPSBSourceChipLabel(NSString *text, UIColor *tint, BOOL compac
     _dockView.layer.shadowRadius = 16.0;
     _dockView.layer.shadowOffset = CGSizeMake(0, 6.0);
     [self.view addSubview:_dockView];
-    NSArray<NSString *> *titles = @[@"源", @"应用", @"更新", @"下载"];
+    NSArray<NSString *> *titles = @[@"源页", @"应用", @"更新", @"下载"];
     NSArray<NSString *> *symbols = @[@"books.vertical", @"square.grid.3x3",
                                      @"arrow.up.circle", @"icloud.and.arrow.down"];
     _dockButtons = [NSMutableArray array];
