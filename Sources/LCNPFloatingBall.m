@@ -1130,7 +1130,7 @@ static const CGFloat LCNPdockItemSpacing = 10.0;
     NSArray<LCNPAppModel *> *apps =
         [[LCNPGuestManager sharedManager] floatingDockRunningApps];
     // 可显示数默认按球上方空间算，竖列不因下方更长就改排下方；
-    // 上方连首页+设置都放不下时才按下方算。竖列绝不压到球上。
+    // 上方连首页都放不下时才按下方算。竖列绝不压到球上。
     CGRect bounds = self.window.bounds;
     UIEdgeInsets safe = self.window.safeAreaInsets;
     CGFloat top = MAX(safe.top + 8.0, 24.0);
@@ -1140,13 +1140,13 @@ static const CGFloat LCNPdockItemSpacing = 10.0;
     CGFloat below = bottom - (CGRectGetMaxY(ballFrame) + 10.0);
     CGFloat above = (CGRectGetMinY(ballFrame) - 10.0) - top;
     CGFloat itemDiameter = [self dockItemDiameter];
-    CGFloat directionSpace = above >= itemDiameter * 2.0 +
-            LCNPdockItemSpacing + 12.0 ? above : below;
+    CGFloat directionSpace = above >= itemDiameter + 12.0 ? above : below;
     CGFloat available = MAX(0.0, directionSpace - 12.0);
     NSInteger maxItems = (NSInteger)floor(
         (available + LCNPdockItemSpacing) /
         (itemDiameter + LCNPdockItemSpacing));
-    NSInteger maxApps = MAX(0, maxItems - 2); // 首页 + 设置
+    // 设置齿轮暂时隐藏（大哥要求，以后需要再恢复）：只留首页一位。
+    NSInteger maxApps = MAX(0, maxItems - 1); // 首页（设置隐藏）
     if ((NSInteger)apps.count > maxApps) {
         apps = [apps subarrayWithRange:NSMakeRange(0, (NSUInteger)maxApps)];
     }
@@ -1207,7 +1207,7 @@ static const CGFloat LCNPdockItemSpacing = 10.0;
     NSArray<LCNPAppModel *> *apps = [self currentDockApps];
     self.dockApps = apps;
     self.dockSignature = [self signatureForDockApps:apps];
-    NSUInteger itemCount = apps.count + 2; // 应用 + 首页 + 设置
+    NSUInteger itemCount = apps.count + 1; // 应用 + 首页（设置齿轮隐藏，代码保留可恢复）
     CGFloat itemDiameter = [self dockItemDiameter];
     // 四周留 6pt 给右上角红叉跨角显示、不被竖列边界裁掉。
     CGFloat dockPadding = 6.0;
@@ -1224,7 +1224,7 @@ static const CGFloat LCNPdockItemSpacing = 10.0;
     CGFloat ballCenterX = self.ball != nil ? self.ball.center.x
                                            : CGRectGetMidX(ballFrame);
     CGFloat x = ballCenterX - itemDiameter / 2.0 - dockPadding;
-    // 默认排球上方；上方连首页+设置都放不下才排下方。应用数已按上方
+    // 默认排球上方；上方连首页都放不下才排下方。应用数已按上方
     // 空间截断，正常不会走到 clamp 与球重叠。
     CGFloat yBelow = CGRectGetMaxY(ballFrame) + 10.0;
     CGFloat yAbove = CGRectGetMinY(ballFrame) - 10.0 - totalHeight;

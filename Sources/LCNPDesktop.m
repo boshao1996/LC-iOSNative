@@ -2228,10 +2228,11 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
             @"• 外观统一打理，深浅背景玻璃圆角随心。\n"
             @"• 多任务管理添新，切换卡三式任选。\n"
             @"• 进应用过渡添淡入淡出，开关三格并排清爽。\n"
-            @"• Dock 收起四菜单归桌面末席，秩序井然。\n";
+            @"• Dock 收起四菜单归桌面末席，竖列齿轮暂隐更清爽。\n"
+            @"• 源页封面横幅登场，软件源更名曰源。\n";
         NSString *floatingText =
             @"按钮说明：\n"
-            @"• 单击：展开竖列，点首页回桌面，点设置进设置页。\n"
+            @"• 单击：展开竖列，点首页回桌面。\n"
             @"• 双击：应用切换卡。\n"
             @"• 长按：关闭全部应用。\n"
             @"• 竖列红叉/长按图标：关闭该应用。\n"
@@ -2783,7 +2784,7 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
                     if (completion != nil) completion(success, errorMessage);
                 }];
             };
-            // 商店「更新」就是软件源「更新」页同一条目：转交源内
+            // 商店「更新」就是源「更新」页同一条目：转交源内
             // 同一下载安装流程，不另拼 LC 安装链接。
             updates.onPerformSourceUpdate =
                 ^(NSString *bundleID, NSString *version,
@@ -2848,7 +2849,7 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
     @try {
         if (tab < 0 || tab > 4) return;
         if (tab == 1 || tab == 2) {
-            // 软件源/模块桌面伪应用入口；设置入口隐藏保留。
+            // 源/模块桌面伪应用入口；设置入口隐藏保留。
             [self selectTab:3];
             if (tab == 1) [self openSourcesPage];
             else [self openModulesPage];
@@ -2971,7 +2972,7 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
     } @catch (NSException *e) {}
     // 布局切换/开关变化都要按新每页数量重建网格与分页圆点，立即上屏。
     // Dock 开关刚变时先重算桌面名单：关掉时 Dock 里四菜单
-    // （软件源/模块/设置/App Store）回到桌面不隐藏，打开时
+    // （源/模块/设置/App Store）回到桌面不隐藏，打开时
     // 再回 Dock；只重建网格沿用旧名单会把四菜单一直藏着。
     @try {
         self.needsRebuild = NO;
@@ -3460,8 +3461,8 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
     return model;
 }
 
-/// 插件「软件源」/「模块」伪应用图标：严格照设置页图上样式——
-/// 软件源青色底白色书架（books.vertical.fill），模块紫色底白色拼图
+/// 插件「源」/「模块」伪应用图标：严格照设置页图上样式——
+/// 源青色底白色书架（books.vertical.fill），模块紫色底白色拼图
 /// （puzzlepiece.extension.fill），与设置行同符号同色。
 - (UIImage *)pluginSymbolIconWithName:(NSString *)symbolName
                                 color:(UIColor *)color {
@@ -3496,7 +3497,7 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
     }];
 }
 
-/// 插件「软件源」伪应用：点开进软件源管理页；可拖/Dock/文件夹/搜索，
+/// 插件「源」伪应用：点开进源管理页；可拖/Dock/文件夹/搜索，
 /// 不可删除。
 - (LCNPAppModel *)pluginSourcesAppModel {
     static LCNPAppModel *model = nil;
@@ -3504,7 +3505,7 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
     dispatch_once(&onceToken, ^{
         model = [[LCNPAppModel alloc] init];
         model.folderName = @"__LCNPSources__.app";
-        model.displayName = @"软件源";
+        model.displayName = @"源";
         model.bundleId = @"com.lcnp.sources";
         model.versionString = LCNPVersion;
         model.isPluginSources = YES;
@@ -4098,7 +4099,7 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
     if (unplaced.count > 0) {
         // 未落位四菜单（Dock 关闭默认回桌面）排桌面最后：
         // 现有应用之后，按原 Dock 顺序（存档顺序优先，
-        // 无存档按默认 软件源/模块/设置/商店）。
+        // 无存档按默认 源/模块/设置/商店）。
         id storedDock = [[LCNPEnv pluginDefaults]
             objectForKey:[self dockOrderKey]];
         NSArray<NSString *> *dockNames =
@@ -4250,7 +4251,7 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
     }
     if (names.count == 0 && !initialized) {
         // 首次初始化（含旧版误存的空数组）：Dock 默认四个伪应用，
-        // 顺序 软件源 / 模块 / 设置 / 商店。已初始化用户的存值
+        // 顺序 源 / 模块 / 设置 / 商店。已初始化用户的存值
         // 走上面的 stored 读取，不覆盖、不回填。
         for (NSString *name in @[@"__LCNPSources__.app",
                                   @"__LCNPModules__.app",
@@ -4637,7 +4638,7 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
     [actions addObject:[self glassMenuActionWithTitle:
         member.isPluginSettings ? @"打开设置"
             : (member.isPluginAppStore ? @"打开 App 更新"
-            : (member.isPluginSources ? @"打开软件源"
+            : (member.isPluginSources ? @"打开源"
             : (member.isPluginModules ? @"打开模块" : @"打开")))
         symbol:@"arrow.up.forward.app" destructive:NO handler:^{
         [weakSelf closeFolderOverlayAnimated:NO];
@@ -6003,11 +6004,7 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
     cloneShadow.userInteractionEnabled = NO;
     cloneShadow.tag = 7305;
     [clone addSubview:cloneShadow];
-    UIImageView *cloneIcon = [[UIImageView alloc] initWithFrame:
-        fadeStyle ? CGRectMake(
-            (CGRectGetWidth(window.bounds) - 72.0) / 2.0,
-            (CGRectGetHeight(window.bounds) - 72.0) / 2.0,
-            72.0, 72.0) : clone.bounds];
+    UIImageView *cloneIcon = [[UIImageView alloc] initWithFrame:clone.bounds];
     cloneIcon.image = [iconView currentIconImage] ?:
         [iconView.app cachedIconImage] ?: [iconView.app iconImage];
     cloneIcon.contentMode = UIViewContentModeScaleAspectFill;
@@ -6490,7 +6487,7 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
             [weakSelf selectTab:4];
         }]];
     } else if (app.isPluginSources) {
-        [actions addObject:[self glassMenuActionWithTitle:@"打开软件源"
+        [actions addObject:[self glassMenuActionWithTitle:@"打开源"
             symbol:@"books.vertical.fill" destructive:NO handler:^{
             [weakSelf exitEditMode];
             [weakSelf selectTab:1];

@@ -1,7 +1,7 @@
 // LCNPSourceBox.m
 // LC原生插件（LC-iOSNative）v1.2
-// 软件源管理：照 Jonny SourceBox（Jonny-Zhou/Source 仓库 SourceBox 源码）
-// 四页结构与功能口径用 UIKit 复刻：软件源 / 应用 / 更新 / 下载，底部
+// 源管理：照 Jonny SourceBox（Jonny-Zhou/Source 仓库 SourceBox 源码）
+// 四页结构与功能口径用 UIKit 复刻：源 / 应用 / 更新 / 下载，底部
 // Dock、渐隐切页、源卡片、应用横幅/双列卡、状态胶囊、搜索与源筛选、
 // 多选批量安装、更新/已忽略、分段下载/断点续传、下载后
 // 派发本地 IPA 给 LiveContainer 安装。插件在 LC 宿主内运行，源列表与
@@ -569,7 +569,7 @@ static UILabel *LCNPSBLabel(NSString *text, CGFloat size, UIFontWeight weight, U
     return label;
 }
 
-/// 软件源按钮还原原样式：中性按钮实色系统分组底、主按钮实蓝底，
+/// 源按钮还原原样式：中性按钮实色系统分组底、主按钮实蓝底，
 /// 不再叠玻璃层。文字单行完整显示，窄处自动缩字不截断。
 static void LCNPSBPrepareButtonText(UIButton *button) {
     button.titleLabel.numberOfLines = 1;
@@ -608,7 +608,7 @@ static void LCNPSBStyleNeutralButton(UIButton *button,
         [UIColor secondarySystemGroupedBackgroundColor]);
 }
 
-/// 软件源导航选中色：跟随当前主题代表色；未选主题/相册图回系统蓝。
+/// 源导航选中色：跟随当前主题代表色；未选主题/相册图回系统蓝。
 /// 饱和度/明度钳制，避免浅色主题白字看不清、深色主题发黑。
 static UIColor *LCNPSBNavigationAccentColor(void) {
     UIColor *accent = [LCNPSettings selectedWallpaperThemeAccentColor];
@@ -3890,7 +3890,7 @@ static NSDictionary *LCNPSBParseDownloadLink(NSString *raw, NSString **errorMess
             }
             if ([direct.pathExtension.lowercaseString isEqualToString:@"json"]) {
                 if (errorMessage != NULL) {
-                    *errorMessage = @"这是软件源链接，不是 IPA。请到「软件源」里添加这个源";
+                    *errorMessage = @"这是源链接，不是 IPA。请到「源」里添加这个源";
                 }
                 return nil;
             }
@@ -8375,7 +8375,7 @@ static NSDictionary *LCNPSBParseDownloadLink(NSString *raw, NSString **errorMess
                                                     folderName:folderName];
     if (entry == nil) {
         if (completion != nil) {
-            completion(@"软件源里没找到这个更新，请下拉刷新后重试");
+            completion(@"源里没找到这个更新，请下拉刷新后重试");
         }
         return;
     }
@@ -8396,7 +8396,7 @@ static NSDictionary *LCNPSBParseDownloadLink(NSString *raw, NSString **errorMess
                                                     folderName:folderName];
     if (entry == nil) {
         if (completion != nil) {
-            completion(@"软件源里没找到这个更新，请下拉刷新后重试");
+            completion(@"源里没找到这个更新，请下拉刷新后重试");
         }
         return;
     }
@@ -11358,7 +11358,7 @@ didCompleteWithError:(NSError *)error {
         [self performActionForVisibleUpdateEntry:entry completion:completion]) {
         return;
     }
-    // 商店先于软件源打开时目录还没建：等缓存加载、已安装扫描、
+    // 商店先于源打开时目录还没建：等缓存加载、已安装扫描、
     // 目录重建都完再按同一身份找条目入队，不拿商店行里的链接
     // 另拼安装，也不回落同包名第一条。
     __weak typeof(self) weakSelf = self;
@@ -11380,7 +11380,7 @@ didCompleteWithError:(NSError *)error {
                                                          completion:completion]) {
                     if (completion != nil) {
                         completion(nil,
-                            @"软件源里没找到这个更新，请下拉刷新后重试");
+                            @"源里没找到这个更新，请下拉刷新后重试");
                     }
                 }
             }];
@@ -12166,7 +12166,7 @@ didCompleteWithError:(NSError *)error {
     // 改回原包名；无目标也核，真实包名对上已装拷贝就认那份
     // 覆盖，防无 target 任务装成第二份。解析不了报错不派发。
     BOOL needsRewrite = YES;
-    // 软件源/商店/链接派发 autoReplace=YES 静默覆盖；手动导入
+    // 源/商店/链接派发 autoReplace=YES 静默覆盖；手动导入
     // 例外 autoReplace=NO 弹宿主选项。实际 payload 在
     // postDispatchForJob 按 isLocalFile 定，这里只留口径说明。
     (void)exactIdentity;
@@ -12464,7 +12464,7 @@ didCompleteWithError:(NSError *)error {
                         values:@{
                             @"dispatchState": @"failed",
                             @"dispatchMessage": targetAmbiguous
-                                ? @"没认准已装应用（同包名/同名有多份），已停止安装防装成第二份，请到软件源对准那份重新更新"
+                                ? @"没认准已装应用（同包名/同名有多份），已停止安装防装成第二份，请到源对准那份重新更新"
                                 : @"安装包包名解析/改包失败，已停止安装防装成第二份，点重试可重新发送安装",
                         }];
                     [strongSelf clearDispatchingIfJobID:jobID];
@@ -12595,7 +12595,7 @@ didCompleteWithError:(NSError *)error {
     // payload 留一份给看门狗：原地派发若完全没被宿主接住（无任何
     // 宿主活动），超时在当前页重发同一份，不让安装无声丢掉。
     if (job[@"id"] != nil) _dispatchPayloads[job[@"id"]] = [payload copy];
-    // 不藏桌面/不跳 LC 原生界面：软件源下载页导入安装留在
+    // 不藏桌面/不跳 LC 原生界面：源下载页导入安装留在
     // 当前页，宿主选项框必须在当前页弹选新装/覆盖/终止，
     // 不能跳去原版 LC 弹窗。派发前夺回 key window 并盯守：
     // 宿主弹窗若挂到原生窗口，盯守把它搬回当前插件页重弹
@@ -14614,7 +14614,7 @@ static UIImage *LCNPSBFreshInstalledIconImage(LCNPAppModel *app,
 @property (nonatomic, copy) void (^onTap)(void);
 @property (nonatomic, copy) UIMenu * (^menuProvider)(void);
 /// 关掉后不挂 UIContextMenuInteraction，长按不弹菜单、不抢拖动手势
-/// （软件源卡长按只拖动换位用）。
+/// （源卡长按只拖动换位用）。
 @property (nonatomic, assign) BOOL contextMenuEnabled;
 @property (nonatomic, strong) UIContextMenuInteraction *contextMenuInteraction;
 @end
@@ -14722,7 +14722,8 @@ static UILabel *LCNPSBSourceChipLabel(NSString *text, UIColor *tint, BOOL compac
 @end
 
 @interface LCNPSourcesViewController () <UITableViewDataSource, UITableViewDelegate,
-    UITextFieldDelegate, UIDocumentPickerDelegate>
+    UITextFieldDelegate, UIDocumentPickerDelegate,
+    UIImagePickerControllerDelegate, UINavigationControllerDelegate>
 @property (nonatomic, strong) LCNPSBStore *store;
 @property (nonatomic, assign) NSInteger page;
 @property (nonatomic, strong) NSMutableArray<UIView *> *pageViews;
@@ -14757,6 +14758,8 @@ static UILabel *LCNPSBSourceChipLabel(NSString *text, UIColor *tint, BOOL compac
 @property (nonatomic, strong) UIView *batchBar;
 @property (nonatomic, strong) UILabel *batchLabel;
 @property (nonatomic, strong) UIButton *editButton;
+@property (nonatomic, strong) UIView *coverBannerView;
+@property (nonatomic, strong) UIImageView *coverImageView;
 @property (nonatomic, strong) UIButton *selectButton;
 @property (nonatomic, strong) NSMutableArray<UIButton *> *sortButtons;
 @property (nonatomic, strong) NSMutableArray<UIButton *> *layoutButtons;
@@ -14806,7 +14809,7 @@ static UILabel *LCNPSBSourceChipLabel(NSString *text, UIColor *tint, BOOL compac
     _sortButtons = [NSMutableArray array];
     _layoutButtons = [NSMutableArray array];
     self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
-    NSArray<NSString *> *titles = @[@"软件源", @"应用", @"更新", @"下载"];
+    NSArray<NSString *> *titles = @[@"源", @"应用", @"更新", @"下载"];
     for (NSInteger i = 0; i < 4; i++) {
         UIView *pageView = [self buildPage:i title:titles[i]];
         pageView.alpha = i == 0 ? 1.0 : 0.0;
@@ -14904,6 +14907,15 @@ static UILabel *LCNPSBSourceChipLabel(NSString *text, UIColor *tint, BOOL compac
         inset.bottom = bottomInset;
         table.contentInset = inset;
         table.verticalScrollIndicatorInsets = inset;
+    }
+    if (_tables.count > 0 && _coverBannerView != nil) {
+        CGFloat bannerH = MIN(190.0, MAX(130.0, (width - 32.0) * 0.44)) + 12.0;
+        if (fabs(_coverBannerView.frame.size.width - width) > 0.5 ||
+            fabs(_coverBannerView.frame.size.height - bannerH) > 0.5) {
+            _coverBannerView.frame = CGRectMake(0, 0, width, bannerH);
+            _tables[0].tableHeaderView = _coverBannerView;
+            [self layoutCoverBanner];
+        }
     }
     [self layoutChips];
 }
@@ -15088,7 +15100,7 @@ static UILabel *LCNPSBSourceChipLabel(NSString *text, UIColor *tint, BOOL compac
         plus.showsMenuAsPrimaryAction = YES;
         __weak typeof(self) weakSelf = self;
         plus.menu = [UIMenu menuWithTitle:@"" children:@[
-            [UIAction actionWithTitle:@"添加软件源" image:LCNPSBSymbol(@"plus", 14, nil)
+            [UIAction actionWithTitle:@"添加源" image:LCNPSBSymbol(@"plus", 14, nil)
                            identifier:nil handler:^(__kindof UIAction *action) {
                 [weakSelf presentAddSource];
             }],
@@ -15214,6 +15226,7 @@ static UILabel *LCNPSBSourceChipLabel(NSString *text, UIColor *tint, BOOL compac
         drag.cancelsTouchesInView = NO;
         [table addGestureRecognizer:drag];
     }
+    if (page == 0) table.tableHeaderView = [self buildCoverBanner];
     [_tables addObject:table];
     // 顶部按钮靠右定位（autoresizing 左边距配合初始 frame 在 layout 时修正）
     objc_setAssociatedObject(pageView, @"tableY", @(tableY),
@@ -15234,6 +15247,180 @@ static UILabel *LCNPSBSourceChipLabel(NSString *text, UIColor *tint, BOOL compac
         0, -imageSize.width, -(imageSize.height + spacing), 0);
 }
 
+
+#pragma mark - 源首页封面横幅
+
+- (NSURL *)coverBannerURL {
+    NSURL *base = LCNPSBBaseDirectory();
+    return base ? [base URLByAppendingPathComponent:@"CoverBanner.jpg"] : nil;
+}
+
+- (CGFloat)coverCornerRadius {
+    // 跟随外观圆角风格（小/标准/大），默认标准 20。
+    id v = [[NSUserDefaults standardUserDefaults]
+        objectForKey:@"LCNP.appearance.cornerStyle"];
+    NSInteger style = [v respondsToSelector:@selector(integerValue)]
+        ? [v integerValue] : 1;
+    return style <= 0 ? 14.0 : (style >= 2 ? 26.0 : 20.0);
+}
+
+- (UIView *)buildCoverBanner {
+    UIView *container = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 320, 160)];
+    container.backgroundColor = [UIColor clearColor];
+    UIView *card = [[UIView alloc] initWithFrame:CGRectZero];
+    card.tag = 9101;
+    card.clipsToBounds = YES;
+    card.layer.cornerRadius = [self coverCornerRadius];
+    card.layer.cornerCurve = kCACornerCurveContinuous;
+    card.autoresizingMask = UIViewAutoresizingFlexibleWidth |
+                            UIViewAutoresizingFlexibleHeight;
+    [container addSubview:card];
+    // 默认封面：照商店橱窗海报观感自己绘制（满幅渐变+光晕+底部渐隐
+    // +大标题+玻璃版本胶囊），不提取复制他人图片素材。
+    CAGradientLayer *gradient = [CAGradientLayer layer];
+    gradient.colors = @[(id)[UIColor colorWithRed:0.02 green:0.65 blue:0.75 alpha:1].CGColor,
+                        (id)[UIColor colorWithRed:0.05 green:0.35 blue:0.95 alpha:1].CGColor,
+                        (id)[UIColor colorWithRed:0.35 green:0.15 blue:0.85 alpha:1].CGColor];
+    gradient.locations = @[@0.0, @0.55, @1.0];
+    gradient.startPoint = CGPointMake(0, 0);
+    gradient.endPoint = CGPointMake(1, 1);
+    gradient.name = @"coverGradient";
+    [card.layer addSublayer:gradient];
+    for (NSInteger i = 0; i < 3; i++) {
+        CAShapeLayer *glow = [CAShapeLayer layer];
+        glow.name = [NSString stringWithFormat:@"coverGlow%ld", (long)i];
+        glow.fillColor = [UIColor colorWithWhite:1.0 alpha:0.10].CGColor;
+        [card.layer addSublayer:glow];
+    }
+    CAGradientLayer *scrim = [CAGradientLayer layer];
+    scrim.name = @"coverScrim";
+    scrim.colors = @[(id)[UIColor clearColor].CGColor,
+                     (id)[UIColor colorWithWhite:0.0 alpha:0.45].CGColor];
+    scrim.startPoint = CGPointMake(0.5, 0.35);
+    scrim.endPoint = CGPointMake(0.5, 1.0);
+    [card.layer addSublayer:scrim];
+    _coverImageView = [[UIImageView alloc] initWithFrame:CGRectZero];
+    _coverImageView.contentMode = UIViewContentModeScaleAspectFill;
+    _coverImageView.clipsToBounds = YES;
+    _coverImageView.autoresizingMask = UIViewAutoresizingFlexibleWidth |
+                                       UIViewAutoresizingFlexibleHeight;
+    [card addSubview:_coverImageView];
+    CAGradientLayer *topScrim = [CAGradientLayer layer];
+    topScrim.name = @"coverScrim";
+    topScrim.colors = @[(id)[UIColor clearColor].CGColor,
+                        (id)[UIColor colorWithWhite:0.0 alpha:0.45].CGColor];
+    topScrim.startPoint = CGPointMake(0.5, 0.35);
+    topScrim.endPoint = CGPointMake(0.5, 1.0);
+    [card.layer addSublayer:topScrim];
+    UILabel *name = LCNPSBLabel(@"LC-iOSNative", 30.0, UIFontWeightBold,
+                                [UIColor whiteColor]);
+    name.tag = 9102;
+    [card addSubview:name];
+    UILabel *sub = LCNPSBLabel(
+        [NSString stringWithFormat:@"源 · v%@", LCNPVersion ?: @""],
+        14.0, UIFontWeightMedium,
+        [UIColor colorWithWhite:1.0 alpha:0.85]);
+    sub.tag = 9103;
+    [card addSubview:sub];
+    // 点横幅换图/恢复默认（菜单），不挤压列表卡片规格。
+    UIButton *tap = [UIButton buttonWithType:UIButtonTypeCustom];
+    tap.tag = 9104;
+    tap.autoresizingMask = UIViewAutoresizingFlexibleWidth |
+                           UIViewAutoresizingFlexibleHeight;
+    tap.showsMenuAsPrimaryAction = YES;
+    __weak typeof(self) weakSelf = self;
+    tap.menu = [UIMenu menuWithTitle:@"封面横幅" children:@[
+        [UIAction actionWithTitle:@"更换封面图片"
+                            image:LCNPSBSymbol(@"photo", 14, nil)
+                       identifier:nil
+                          handler:^(__kindof UIAction *action) {
+            [weakSelf pickCoverBannerImage];
+        }],
+        [UIAction actionWithTitle:@"恢复默认封面"
+                            image:LCNPSBSymbol(@"arrow.counterclockwise", 14, nil)
+                       identifier:nil
+                          handler:^(__kindof UIAction *action) {
+            [weakSelf restoreDefaultCoverBanner];
+        }],
+    ]];
+    [card addSubview:tap];
+    _coverBannerView = container;
+    [self refreshCoverBanner];
+    return container;
+}
+
+- (void)layoutCoverBanner {
+    UIView *card = [_coverBannerView viewWithTag:9101];
+    if (card == nil) return;
+    CGFloat w = _coverBannerView.bounds.size.width;
+    CGFloat h = _coverBannerView.bounds.size.height;
+    card.frame = CGRectMake(16.0, 4.0, MAX(0, w - 32.0), MAX(0, h - 12.0));
+    card.layer.cornerRadius = [self coverCornerRadius];
+    for (CALayer *layer in card.layer.sublayers) {
+        if ([layer.name isEqualToString:@"coverGradient"] ||
+            [layer.name isEqualToString:@"coverScrim"]) {
+            layer.frame = card.bounds;
+        } else if ([layer.name hasPrefix:@"coverGlow"]) {
+            NSInteger i = [[layer.name substringFromIndex:9] integerValue];
+            CGFloat d = 90.0 + i * 70.0;
+            layer.frame = CGRectMake(CGRectGetWidth(card.bounds) - d * 0.72,
+                                     -d * 0.45 + i * 26.0, d, d);
+            ((CAShapeLayer *)layer).path =
+                [UIBezierPath bezierPathWithOvalInRect:layer.bounds].CGPath;
+        }
+    }
+    _coverImageView.frame = card.bounds;
+    UILabel *name = [card viewWithTag:9102];
+    UILabel *sub = [card viewWithTag:9103];
+    name.frame = CGRectMake(18.0, CGRectGetHeight(card.bounds) - 66.0,
+                            CGRectGetWidth(card.bounds) - 36.0, 32.0);
+    sub.frame = CGRectMake(18.0, CGRectGetHeight(card.bounds) - 34.0,
+                           CGRectGetWidth(card.bounds) - 36.0, 20.0);
+    UIButton *tap = [card viewWithTag:9104];
+    tap.frame = card.bounds;
+}
+
+- (void)refreshCoverBanner {
+    NSURL *url = [self coverBannerURL];
+    UIImage *custom = url ? [UIImage imageWithContentsOfFile:url.path] : nil;
+    _coverImageView.image = custom;
+    _coverImageView.hidden = custom == nil;
+    [self layoutCoverBanner];
+}
+
+- (void)pickCoverBannerImage {
+    if (![UIImagePickerController isSourceTypeAvailable:
+            UIImagePickerControllerSourceTypePhotoLibrary]) return;
+    UIImagePickerController *picker = [[UIImagePickerController alloc] init];
+    picker.sourceType = UIImagePickerControllerSourceTypePhotoLibrary;
+    picker.delegate = self;
+    [self presentViewController:picker animated:YES completion:nil];
+}
+
+- (void)restoreDefaultCoverBanner {
+    NSURL *url = [self coverBannerURL];
+    if (url) [[NSFileManager defaultManager] removeItemAtURL:url error:NULL];
+    [self refreshCoverBanner];
+}
+
+- (void)imagePickerController:(UIImagePickerController *)picker
+    didFinishPickingMediaWithInfo:(NSDictionary *)info {
+    UIImage *image = info[UIImagePickerControllerOriginalImage];
+    NSURL *url = [self coverBannerURL];
+    if (image != nil && url != nil) {
+        // 存插件 SourceBox 目录（非缓存目录，清缓存不误删）。
+        NSData *data = UIImageJPEGRepresentation(image, 0.85);
+        [data writeToURL:url atomically:YES];
+    }
+    [picker dismissViewControllerAnimated:YES completion:^{
+        [self refreshCoverBanner];
+    }];
+}
+
+- (void)imagePickerControllerDidCancel:(UIImagePickerController *)picker {
+    [picker dismissViewControllerAnimated:YES completion:nil];
+}
+
 - (void)buildDock {
     _dockView = [[UIView alloc] initWithFrame:CGRectZero];
     LCNPSBApplyFlatStyle(_dockView, 28.0,
@@ -15243,7 +15430,7 @@ static UILabel *LCNPSBSourceChipLabel(NSString *text, UIColor *tint, BOOL compac
     _dockView.layer.shadowRadius = 16.0;
     _dockView.layer.shadowOffset = CGSizeMake(0, 6.0);
     [self.view addSubview:_dockView];
-    NSArray<NSString *> *titles = @[@"软件源", @"应用", @"更新", @"下载"];
+    NSArray<NSString *> *titles = @[@"源", @"应用", @"更新", @"下载"];
     NSArray<NSString *> *symbols = @[@"books.vertical", @"square.grid.3x3",
                                      @"arrow.up.circle", @"icloud.and.arrow.down"];
     _dockButtons = [NSMutableArray array];
@@ -15379,7 +15566,7 @@ static UILabel *LCNPSBSourceChipLabel(NSString *text, UIColor *tint, BOOL compac
 }
 
 - (void)backToDesktop {
-    // 桌面「软件源」伪应用进入：直接回桌面，不回设置。
+    // 桌面「源」伪应用进入：直接回桌面，不回设置。
     if (self.onBackToDesktop != nil) {
         self.onBackToDesktop();
         return;
@@ -15568,7 +15755,7 @@ static UILabel *LCNPSBSourceChipLabel(NSString *text, UIColor *tint, BOOL compac
 - (void)reloadAll {
     if (_sourceDragActive) return; // 拖动结束时统一刷新，避免打断换位
     if (_tables.count < 4) return;
-    // 软件源页
+    // 源页
     NSMutableArray *sourceRows = [NSMutableArray array];
     if (_store.globalError.length > 0) {
         [sourceRows addObject:@{@"kind": @"banner", @"text": _store.globalError,
@@ -15577,7 +15764,7 @@ static UILabel *LCNPSBSourceChipLabel(NSString *text, UIColor *tint, BOOL compac
     }
     if (_store.records.count == 0) {
         [sourceRows addObject:@{@"kind": @"empty", @"icon": @"books.vertical",
-                                @"title": @"还没有软件源",
+                                @"title": @"还没有源",
                                 @"message": @"点右上角 + 添加一个 AltSource 源地址"}];
     } else {
         for (NSDictionary *record in _store.records) {
@@ -15598,13 +15785,13 @@ static UILabel *LCNPSBSourceChipLabel(NSString *text, UIColor *tint, BOOL compac
     NSMutableArray *appRows = [NSMutableArray array];
     if (refreshing > 0) {
         [appRows addObject:@{@"kind": @"banner",
-            @"text": [NSString stringWithFormat:@"正在刷新 %ld 个软件源…", (long)refreshing],
+            @"text": [NSString stringWithFormat:@"正在刷新 %ld 个源…", (long)refreshing],
             @"icon": @"arrow.triangle.2.circlepath",
             @"color": [UIColor systemBlueColor]}];
     }
     NSArray<NSDictionary *> *visible = [self visibleAppEntries];
     if (visible.count == 0) {
-        NSString *message = @"添加软件源后，这里会汇总全部应用";
+        NSString *message = @"添加源后，这里会汇总全部应用";
         if (_searchText.length > 0) {
             message = [NSString stringWithFormat:@"没有找到“%@”", _searchText];
         } else if (_sourceFilterID.length > 0) {
@@ -15629,7 +15816,7 @@ static UILabel *LCNPSBSourceChipLabel(NSString *text, UIColor *tint, BOOL compac
     NSMutableArray *updateRows = [NSMutableArray array];
     if (refreshing > 0) {
         [updateRows addObject:@{@"kind": @"banner",
-            @"text": [NSString stringWithFormat:@"正在刷新 %ld 个软件源…", (long)refreshing],
+            @"text": [NSString stringWithFormat:@"正在刷新 %ld 个源…", (long)refreshing],
             @"icon": @"arrow.triangle.2.circlepath",
             @"color": [UIColor systemBlueColor]}];
     }
@@ -17934,14 +18121,14 @@ moveRowAtIndexPath:(NSIndexPath *)sourceIndexPath
 
 - (void)confirmDeleteRecord:(NSDictionary *)record {
     UIAlertController *alert = [UIAlertController
-        alertControllerWithTitle:@"删除这个软件源？"
+        alertControllerWithTitle:@"删除这个源？"
                          message:[_store sourceNameForRecord:record]
                   preferredStyle:UIAlertControllerStyleAlert];
     __weak typeof(self) weakSelf = self;
     [alert addAction:[UIAlertAction actionWithTitle:@"删除"
         style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
             [weakSelf.store deleteRecord:record];
-            [weakSelf showToast:@"已删除软件源"];
+            [weakSelf showToast:@"已删除源"];
         }]];
     [alert addAction:[UIAlertAction actionWithTitle:@"取消"
         style:UIAlertActionStyleCancel handler:nil]];
@@ -18275,7 +18462,7 @@ didOutputMetadataObjects:(NSArray<__kindof AVMetadataObject *> *)metadataObjects
 
 @end
 
-/// 添加软件源：多行批量、粘贴、扫码、文件导入，结果逐条显示。
+/// 添加源：多行批量、粘贴、扫码、文件导入，结果逐条显示。
 @interface LCNPSBAddSourceViewController : UIViewController
     <UITextViewDelegate, UIDocumentPickerDelegate>
 @property (nonatomic, strong) LCNPSBStore *store;
@@ -18296,7 +18483,7 @@ didOutputMetadataObjects:(NSArray<__kindof AVMetadataObject *> *)metadataObjects
 - (void)viewDidLoad {
     [super viewDidLoad];
     [self lcnp_installEdgeSwipeBackWithTarget:nil action:NULL];
-    self.title = @"添加软件源";
+    self.title = @"添加源";
     self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
     LCNPSBAddCloseButton(self);
     CGFloat width = self.view.bounds.size.width;
@@ -18515,7 +18702,7 @@ didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
 - (void)viewDidLoad {
     [super viewDidLoad];
     [self lcnp_installEdgeSwipeBackWithTarget:nil action:NULL];
-    self.title = @"解锁软件源";
+    self.title = @"解锁源";
     self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
     LCNPSBAddCloseButton(self);
     CGFloat width = self.view.bounds.size.width;

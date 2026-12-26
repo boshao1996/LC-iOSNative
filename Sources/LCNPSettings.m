@@ -1710,174 +1710,6 @@ didCompleteWithError:(NSError *)error {
     [self.tableView reloadData];
 }
 
-// 一行三格开关小卡：后台保活 / Dock / 搜索等宽并排，
-// 每格图标+名称+开/关状态，点按切换；存值键与语义不变，
-// Dock 开关即时生效口径不变。长按后台保活进时长/省电设置。
-- (UITableViewCell *)lcnp_tripleSwitchCell:(UITableViewCell *)cell {
-    cell.contentConfiguration = nil;
-    cell.selectionStyle = UITableViewCellSelectionStyleNone;
-    cell.backgroundColor = [UIColor clearColor];
-    UIView *container = [[UIView alloc] init];
-    container.tag = 9200;
-    container.translatesAutoresizingMaskIntoConstraints = NO;
-    [cell.contentView addSubview:container];
-    [NSLayoutConstraint activateConstraints:@[
-        [container.leadingAnchor constraintEqualToAnchor:
-            cell.contentView.leadingAnchor constant:16.0],
-        [container.trailingAnchor constraintEqualToAnchor:
-            cell.contentView.trailingAnchor constant:-16.0],
-        [container.topAnchor constraintEqualToAnchor:
-            cell.contentView.topAnchor constant:6.0],
-        [container.bottomAnchor constraintEqualToAnchor:
-            cell.contentView.bottomAnchor constant:-6.0],
-    ]];
-    NSArray *items = @[
-        @{@"title": @"后台保活", @"symbol": @"bolt.heart.fill",
-          @"color": [UIColor systemGreenColor],
-          @"on": @([LCNPSettings backgroundKeepAliveEnabled])},
-        @{@"title": @"Dock", @"symbol": @"dock.rectangle",
-          @"color": [UIColor systemTealColor],
-          @"on": @([LCNPSettings dockEnabled])},
-        @{@"title": @"搜索", @"symbol": @"magnifyingglass",
-          @"color": [UIColor systemGrayColor],
-          @"on": @([LCNPSettings searchEnabled])},
-    ];
-    UIControl *previous = nil;
-    for (NSInteger i = 0; i < 3; i++) {
-        NSDictionary *item = items[i];
-        BOOL on = [item[@"on"] boolValue];
-        UIControl *card = [[UIControl alloc] init];
-        card.tag = i;
-        card.translatesAutoresizingMaskIntoConstraints = NO;
-        card.layer.cornerRadius = LCNPStyleCorner(14.0);
-        card.layer.cornerCurve = kCACornerCurveContinuous;
-        card.backgroundColor = on
-            ? [(UIColor *)item[@"color"] colorWithAlphaComponent:0.18]
-            : [UIColor colorWithDynamicProvider:
-                ^UIColor *(UITraitCollection *traits) {
-                return traits.userInterfaceStyle ==
-                        UIUserInterfaceStyleDark
-                    ? [UIColor colorWithWhite:1.0 alpha:0.10]
-                    : [UIColor colorWithWhite:1.0 alpha:0.55];
-            }];
-        card.layer.borderWidth = 0.5;
-        card.layer.borderColor = [[UIColor separatorColor]
-            colorWithAlphaComponent:0.5].CGColor;
-        card.accessibilityLabel = [NSString stringWithFormat:
-            @"%@，%@", item[@"title"], on ? @"已开" : @"已关"];
-        [card addTarget:self action:@selector(handleTripleSwitch:)
-            forControlEvents:UIControlEventTouchUpInside];
-        if (i == 0) {
-            UILongPressGestureRecognizer *longPress =
-                [[UILongPressGestureRecognizer alloc] initWithTarget:self
-                    action:@selector(handleKeepAliveLongPress:)];
-            [card addGestureRecognizer:longPress];
-        }
-        [container addSubview:card];
-        UIImageView *icon = [[UIImageView alloc] initWithImage:
-            LCNPSymbolSquareImage(item[@"symbol"], item[@"color"])];
-        icon.translatesAutoresizingMaskIntoConstraints = NO;
-        icon.alpha = on ? 1.0 : 0.45;
-        [card addSubview:icon];
-        UILabel *name = [[UILabel alloc] init];
-        name.text = item[@"title"];
-        name.font = [UIFont systemFontOfSize:
-            14.0 * LCNPStyleFontScale()
-            weight:UIFontWeightMedium];
-        name.textColor = [UIColor labelColor];
-        name.textAlignment = NSTextAlignmentCenter;
-        name.adjustsFontSizeToFitWidth = YES;
-        name.minimumScaleFactor = 0.8;
-        name.translatesAutoresizingMaskIntoConstraints = NO;
-        [card addSubview:name];
-        UILabel *state = [[UILabel alloc] init];
-        state.text = on ? @"开" : @"关";
-        state.font = [UIFont systemFontOfSize:
-            12.0 * LCNPStyleFontScale()
-            weight:UIFontWeightSemibold];
-        state.textColor = on ? (UIColor *)item[@"color"]
-                             : [UIColor secondaryLabelColor];
-        state.textAlignment = NSTextAlignmentCenter;
-        state.translatesAutoresizingMaskIntoConstraints = NO;
-        [card addSubview:state];
-        [NSLayoutConstraint activateConstraints:@[
-            [card.topAnchor constraintEqualToAnchor:
-                container.topAnchor],
-            [card.bottomAnchor constraintEqualToAnchor:
-                container.bottomAnchor],
-            [icon.topAnchor constraintEqualToAnchor:
-                card.topAnchor constant:10.0],
-            [icon.centerXAnchor constraintEqualToAnchor:
-                card.centerXAnchor],
-            [icon.widthAnchor constraintEqualToConstant:29.0],
-            [icon.heightAnchor constraintEqualToConstant:29.0],
-            [name.topAnchor constraintEqualToAnchor:
-                icon.bottomAnchor constant:5.0],
-            [name.leadingAnchor constraintEqualToAnchor:
-                card.leadingAnchor constant:4.0],
-            [name.trailingAnchor constraintEqualToAnchor:
-                card.trailingAnchor constant:-4.0],
-            [state.topAnchor constraintEqualToAnchor:
-                name.bottomAnchor constant:1.0],
-            [state.centerXAnchor constraintEqualToAnchor:
-                card.centerXAnchor],
-        ]];
-        if (previous == nil) {
-            [card.leadingAnchor constraintEqualToAnchor:
-                container.leadingAnchor].active = YES;
-        } else {
-            [card.leadingAnchor constraintEqualToAnchor:
-                previous.trailingAnchor constant:10.0].active = YES;
-            [card.widthAnchor constraintEqualToAnchor:
-                previous.widthAnchor].active = YES;
-        }
-        if (i == 2) {
-            [card.trailingAnchor constraintEqualToAnchor:
-                container.trailingAnchor].active = YES;
-        }
-        previous = card;
-    }
-    return cell;
-}
-
-- (void)handleTripleSwitch:(UIControl *)sender {
-    @try {
-        if (sender.tag == 0) {
-            [LCNPSettings setBackgroundKeepAliveEnabled:
-                ![LCNPSettings backgroundKeepAliveEnabled]];
-        } else if (sender.tag == 1) {
-            [LCNPSettings setDockEnabled:
-                ![LCNPSettings dockEnabled]];
-        } else {
-            [LCNPSettings setSearchEnabled:
-                ![LCNPSettings searchEnabled]];
-        }
-        // 即时生效：Dock/搜索马上刷新，口径与旧开关行一致。
-        [[LCNPDesktopManager sharedManager] applyModuleSettings];
-        [self.tableView reloadRowsAtIndexPaths:
-            @[[NSIndexPath indexPathForRow:2 inSection:0]]
-            withRowAnimation:UITableViewRowAnimationNone];
-    } @catch (NSException *exception) {}
-}
-
-- (void)handleKeepAliveLongPress:
-    (UILongPressGestureRecognizer *)gesture {
-    if (gesture.state != UIGestureRecognizerStateBegan) return;
-    LCNPKeepAliveSettingsViewController *keepAlive =
-        [[LCNPKeepAliveSettingsViewController alloc] init];
-    [self.navigationController pushViewController:keepAlive
-                                         animated:YES];
-}
-
-- (CGFloat)tableView:(UITableView *)tableView
-heightForRowAtIndexPath:(NSIndexPath *)indexPath {
-    if (!self.lcnp_nativeSubpage && indexPath.section == 0 &&
-        indexPath.row == 2) {
-        return 96.0 * LCNPStyleFontScale();
-    }
-    return UITableViewAutomaticDimension;
-}
-
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
     return 3;
 }
@@ -2524,11 +2356,214 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
 - (void)lcnp_reloadUpdateTableIfLoaded;
 @end
 
+
+// 证书到期：SecCertificateCopyValues 是 macOS API，iOS 不可用；
+// 改读证书 DER，解析 Validity 第二个时间（UTCTime/GeneralizedTime）。
+static NSDate *LCNPParseCertificateExpiry(SecCertificateRef cert) {
+    if (cert == NULL) return nil;
+    NSData *der = (__bridge_transfer NSData *)SecCertificateCopyData(cert);
+    const unsigned char *bytes = der.bytes;
+    NSUInteger len = der.length;
+    NSMutableArray<NSDate *> *times = [NSMutableArray array];
+    NSDateFormatter *utc = [[NSDateFormatter alloc] init];
+    utc.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+    utc.timeZone = [NSTimeZone timeZoneWithAbbreviation:@"GMT"];
+    utc.dateFormat = @"yyMMddHHmmss'Z'";
+    NSDateFormatter *gen = [[NSDateFormatter alloc] init];
+    gen.locale = utc.locale; gen.timeZone = utc.timeZone;
+    gen.dateFormat = @"yyyyMMddHHmmss'Z'";
+    for (NSUInteger i = 0; i + 2 < len; i++) {
+        unsigned char tag = bytes[i];
+        if (tag != 0x17 && tag != 0x18) continue;
+        NSUInteger tlen = bytes[i + 1];
+        if (tlen == 0 || tlen > 20 || i + 2 + tlen > len) continue;
+        NSString *text = [[NSString alloc] initWithBytes:bytes + i + 2
+            length:tlen encoding:NSASCIIStringEncoding];
+        if (![text hasSuffix:@"Z"]) continue;
+        NSDate *date = [(tag == 0x17 ? utc : gen) dateFromString:text];
+        if (date != nil) {
+            [times addObject:date];
+            if (times.count >= 2) break;
+            i += 1 + tlen;
+        }
+    }
+    return times.count >= 2 ? times[1] : nil;
+}
+
 @implementation LCNPSettingsViewController
 
 - (instancetype)init {
     return [super initWithStyle:UITableViewStyleInsetGrouped];
 }
+
+// 一行三格开关小卡：后台保活 / Dock / 搜索等宽并排，
+// 每格图标+名称+开/关状态，点按切换；存值键与语义不变，
+// Dock 开关即时生效口径不变。长按后台保活进时长/省电设置。
+- (UITableViewCell *)lcnp_tripleSwitchCell:(UITableViewCell *)cell {
+    cell.contentConfiguration = nil;
+    cell.selectionStyle = UITableViewCellSelectionStyleNone;
+    cell.backgroundColor = [UIColor clearColor];
+    UIView *container = [[UIView alloc] init];
+    container.tag = 9200;
+    container.translatesAutoresizingMaskIntoConstraints = NO;
+    [cell.contentView addSubview:container];
+    [NSLayoutConstraint activateConstraints:@[
+        [container.leadingAnchor constraintEqualToAnchor:
+            cell.contentView.leadingAnchor constant:16.0],
+        [container.trailingAnchor constraintEqualToAnchor:
+            cell.contentView.trailingAnchor constant:-16.0],
+        [container.topAnchor constraintEqualToAnchor:
+            cell.contentView.topAnchor constant:6.0],
+        [container.bottomAnchor constraintEqualToAnchor:
+            cell.contentView.bottomAnchor constant:-6.0],
+    ]];
+    NSArray *items = @[
+        @{@"title": @"后台保活", @"symbol": @"bolt.heart.fill",
+          @"color": [UIColor systemGreenColor],
+          @"on": @([LCNPSettings backgroundKeepAliveEnabled])},
+        @{@"title": @"Dock", @"symbol": @"dock.rectangle",
+          @"color": [UIColor systemTealColor],
+          @"on": @([LCNPSettings dockEnabled])},
+        @{@"title": @"搜索", @"symbol": @"magnifyingglass",
+          @"color": [UIColor systemGrayColor],
+          @"on": @([LCNPSettings searchEnabled])},
+    ];
+    UIControl *previous = nil;
+    for (NSInteger i = 0; i < 3; i++) {
+        NSDictionary *item = items[i];
+        BOOL on = [item[@"on"] boolValue];
+        UIControl *card = [[UIControl alloc] init];
+        card.tag = i;
+        card.translatesAutoresizingMaskIntoConstraints = NO;
+        card.layer.cornerRadius = LCNPStyleCorner(14.0);
+        card.layer.cornerCurve = kCACornerCurveContinuous;
+        card.backgroundColor = on
+            ? [(UIColor *)item[@"color"] colorWithAlphaComponent:0.18]
+            : [UIColor colorWithDynamicProvider:
+                ^UIColor *(UITraitCollection *traits) {
+                return traits.userInterfaceStyle ==
+                        UIUserInterfaceStyleDark
+                    ? [UIColor colorWithWhite:1.0 alpha:0.10]
+                    : [UIColor colorWithWhite:1.0 alpha:0.55];
+            }];
+        card.layer.borderWidth = 0.5;
+        card.layer.borderColor = [[UIColor separatorColor]
+            colorWithAlphaComponent:0.5].CGColor;
+        card.accessibilityLabel = [NSString stringWithFormat:
+            @"%@，%@", item[@"title"], on ? @"已开" : @"已关"];
+        [card addTarget:self action:@selector(handleTripleSwitch:)
+            forControlEvents:UIControlEventTouchUpInside];
+        if (i == 0) {
+            UILongPressGestureRecognizer *longPress =
+                [[UILongPressGestureRecognizer alloc] initWithTarget:self
+                    action:@selector(handleKeepAliveLongPress:)];
+            [card addGestureRecognizer:longPress];
+        }
+        [container addSubview:card];
+        UIImageView *icon = [[UIImageView alloc] initWithImage:
+            LCNPSymbolSquareImage(item[@"symbol"], item[@"color"])];
+        icon.translatesAutoresizingMaskIntoConstraints = NO;
+        icon.alpha = on ? 1.0 : 0.45;
+        [card addSubview:icon];
+        UILabel *name = [[UILabel alloc] init];
+        name.text = item[@"title"];
+        name.font = [UIFont systemFontOfSize:
+            14.0 * LCNPStyleFontScale()
+            weight:UIFontWeightMedium];
+        name.textColor = [UIColor labelColor];
+        name.textAlignment = NSTextAlignmentCenter;
+        name.adjustsFontSizeToFitWidth = YES;
+        name.minimumScaleFactor = 0.8;
+        name.translatesAutoresizingMaskIntoConstraints = NO;
+        [card addSubview:name];
+        UILabel *state = [[UILabel alloc] init];
+        state.text = on ? @"开" : @"关";
+        state.font = [UIFont systemFontOfSize:
+            12.0 * LCNPStyleFontScale()
+            weight:UIFontWeightSemibold];
+        state.textColor = on ? (UIColor *)item[@"color"]
+                             : [UIColor secondaryLabelColor];
+        state.textAlignment = NSTextAlignmentCenter;
+        state.translatesAutoresizingMaskIntoConstraints = NO;
+        [card addSubview:state];
+        [NSLayoutConstraint activateConstraints:@[
+            [card.topAnchor constraintEqualToAnchor:
+                container.topAnchor],
+            [card.bottomAnchor constraintEqualToAnchor:
+                container.bottomAnchor],
+            [icon.topAnchor constraintEqualToAnchor:
+                card.topAnchor constant:10.0],
+            [icon.centerXAnchor constraintEqualToAnchor:
+                card.centerXAnchor],
+            [icon.widthAnchor constraintEqualToConstant:29.0],
+            [icon.heightAnchor constraintEqualToConstant:29.0],
+            [name.topAnchor constraintEqualToAnchor:
+                icon.bottomAnchor constant:5.0],
+            [name.leadingAnchor constraintEqualToAnchor:
+                card.leadingAnchor constant:4.0],
+            [name.trailingAnchor constraintEqualToAnchor:
+                card.trailingAnchor constant:-4.0],
+            [state.topAnchor constraintEqualToAnchor:
+                name.bottomAnchor constant:1.0],
+            [state.centerXAnchor constraintEqualToAnchor:
+                card.centerXAnchor],
+        ]];
+        if (previous == nil) {
+            [card.leadingAnchor constraintEqualToAnchor:
+                container.leadingAnchor].active = YES;
+        } else {
+            [card.leadingAnchor constraintEqualToAnchor:
+                previous.trailingAnchor constant:10.0].active = YES;
+            [card.widthAnchor constraintEqualToAnchor:
+                previous.widthAnchor].active = YES;
+        }
+        if (i == 2) {
+            [card.trailingAnchor constraintEqualToAnchor:
+                container.trailingAnchor].active = YES;
+        }
+        previous = card;
+    }
+    return cell;
+}
+
+- (void)handleTripleSwitch:(UIControl *)sender {
+    @try {
+        if (sender.tag == 0) {
+            [LCNPSettings setBackgroundKeepAliveEnabled:
+                ![LCNPSettings backgroundKeepAliveEnabled]];
+        } else if (sender.tag == 1) {
+            [LCNPSettings setDockEnabled:
+                ![LCNPSettings dockEnabled]];
+        } else {
+            [LCNPSettings setSearchEnabled:
+                ![LCNPSettings searchEnabled]];
+        }
+        // 即时生效：Dock/搜索马上刷新，口径与旧开关行一致。
+        [[LCNPDesktopManager sharedManager] applyModuleSettings];
+        [self.tableView reloadRowsAtIndexPaths:
+            @[[NSIndexPath indexPathForRow:2 inSection:0]]
+            withRowAnimation:UITableViewRowAnimationNone];
+    } @catch (NSException *exception) {}
+}
+
+- (void)handleKeepAliveLongPress:
+    (UILongPressGestureRecognizer *)gesture {
+    if (gesture.state != UIGestureRecognizerStateBegan) return;
+    LCNPKeepAliveSettingsViewController *keepAlive =
+        [[LCNPKeepAliveSettingsViewController alloc] init];
+    [self.navigationController pushViewController:keepAlive
+                                         animated:YES];
+}
+
+- (CGFloat)tableView:(UITableView *)tableView
+heightForRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (!self.lcnp_nativeSubpage && indexPath.section == 0 &&
+        indexPath.row == 2) {
+        return 96.0 * LCNPStyleFontScale();
+    }
+    return UITableViewAutomaticDimension;
+}
+
 
 - (void)viewDidLoad {
     [super viewDidLoad];
@@ -3011,7 +3046,7 @@ titleForFooterInSection:(NSInteger)section {
             LCNPConfigureNativeCell(cell,
                 LCNPSymbolSquareImage(@"link", [UIColor systemPurpleColor]),
                 @"LC-SanHeYi（三合一）",
-                @"二次元主题+微珠悬浮菜单+软件源更新三合一 · github.com/boshao1996/LC-SanHeYi");
+                @"二次元主题+微珠悬浮菜单+源更新三合一 · github.com/boshao1996/LC-SanHeYi");
             cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         } else {
             LCNPConfigureNativeCell(cell,
@@ -3315,16 +3350,7 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
                 if (identity != NULL &&
                     SecIdentityCopyCertificate(identity, &cert) ==
                         errSecSuccess && cert != NULL) {
-                    NSDictionary *values =
-                        (__bridge_transfer NSDictionary *)
-                        SecCertificateCopyValues(cert, (__bridge CFArrayRef)
-                            @[(__bridge id)
-                                kSecOIDX509V1ValidityNotAfter], NULL);
-                    id entry = values[(__bridge id)
-                        kSecOIDX509V1ValidityNotAfter];
-                    id raw = [entry isKindOfClass:[NSDictionary class]]
-                        ? entry[(__bridge id)kSecPropertyKeyValue] : nil;
-                    if ([raw isKindOfClass:[NSDate class]]) expiry = raw;
+                    expiry = LCNPParseCertificateExpiry(cert);
                     CFRelease(cert);
                 }
             }
@@ -5683,11 +5709,11 @@ didFinishPicking:(NSArray<PHPickerResult *> *)results {
     if (indexPath.section == 0) {
         NSArray *rows = @[
             @[@"显示悬浮球", @"桌面、多任务与经典模式都显示"],
-            @[@"单击", @"展开/收起竖列（运行应用、首页、设置）"],
+            @[@"单击", @"展开/收起竖列（运行应用、首页）"],
             @[@"双击", @"打开应用切换卡，不展开竖列"],
             @[@"长按", @"按住 0.5 秒关闭全部应用并回桌面"],
             @[@"拖动", @"松手按速度吸附左/右/上/下四边"],
-            @[@"竖列", @"竖列表点击切换，点首页回桌面，点设置进设置页。长按图标或红叉关闭该应用！"],
+            @[@"竖列", @"竖列表点击切换，点首页回桌面。长按图标或红叉关闭该应用！"],
         ];
         title = rows[indexPath.row][0];
         detail = rows[indexPath.row][1];
@@ -7725,7 +7751,7 @@ static dispatch_queue_t LCNPAppUpdatesRefreshQueue(void) {
 /// 商店页刷新：页面先显示现有列表，对账/读已发布信息/组行挪
 /// 后台串行队列，算完回主线程赋值刷新。正在算时新请求不叠加，
 /// 合并成算完后再跑一轮（用最新已装列表），完成回调挂在后一轮
-/// 上。只读软件源已发布的更新候选，不在这里重算候选。
+/// 上。只读源已发布的更新候选，不在这里重算候选。
 - (void)lcnp_refreshPageWithCompletion:(void (^)(void))completion {
     if (![NSThread isMainThread]) {
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -7891,7 +7917,7 @@ static dispatch_queue_t LCNPAppUpdatesRefreshQueue(void) {
             NSArray<LCNPAppModel *> *copies =
                 copiesByBundle[bundleId] ?: @[];
             // 候选已发布就出 行：已装拷贝一时扫不到（替换中
-            // 文件夹变了）也不漏行，商店 available 与软件源
+            // 文件夹变了）也不漏行，商店 available 与源
             // visibleUpdates 同一份候选、计数一致；图标走
             // 条目 iconURL，动作按 updateKey/文件夹精确转交。
             if (app == nil && copies.count == 1) {
@@ -8333,7 +8359,7 @@ viewForHeaderInSection:(NSInteger)section {
     BOOL pausing = [summary[@"active"] integerValue] > 0;
     // paused-only（只有暂停任务、无活跃）点全部更新要续传
     // 暂停任务：可用计数为 0（锁定行）时有 paused 也放行，
-    // 与软件源更新页同一批量作用域。
+    // 与源更新页同一批量作用域。
     if (!pausing && [self availableUpdateCount] == 0 &&
         [summary[@"paused"] integerValue] == 0) {
         [self updateAllUpdatesButtonTitle];
@@ -8546,7 +8572,7 @@ heightForRowAtIndexPath:(NSIndexPath *)indexPath {
              forState:UIControlStateNormal];
     if (lockedRow) {
         cell.actionButton.accessibilityLabel =
-            @"需解锁，去软件源解锁后可更新";
+            @"需解锁，去源解锁后可更新";
     }
     cell.onAction = ^{
         __strong typeof(weakSelf) strongSelf = weakSelf;
@@ -8729,7 +8755,7 @@ heightForRowAtIndexPath:(NSIndexPath *)indexPath {
             cancel.attributes = UIMenuElementAttributesDestructive |
                 (jobID.length > 0 ? 0 : UIMenuElementAttributesDisabled);
             if (jobID.length == 0) {
-                cancel.subtitle = @"无法确定对应任务，请到软件源取消";
+                cancel.subtitle = @"无法确定对应任务，请到源取消";
             }
             [actions addObject:cancel];
         }
@@ -9017,7 +9043,7 @@ heightForRowAtIndexPath:(NSIndexPath *)indexPath {
     if (finishedInstalling) [self lcnp_refreshPage];
 }
 
-/// 点「更新」就是软件源「更新」页同一条目：转交源内同一下载安装
+/// 点「更新」就是源「更新」页同一条目：转交源内同一下载安装
 /// 流程（分段下载、断点续传、下载后交 LC 安装），不另拼 LC 链接、
 /// 不弹确认框；按钮原地变进度圈，点圈暂停、暂停后点圈续传，
 /// 失败原地变「重试」。
@@ -9092,7 +9118,7 @@ heightForRowAtIndexPath:(NSIndexPath *)indexPath {
         return;
     }
     // locked 行不走入队：源未解锁下载不了，点按弹提示
-    // 说明去软件源解锁，界面有反馈，不做死按钮。已有
+    // 说明去源解锁，界面有反馈，不做死按钮。已有
     // 任务的暂停/续传上面已处理，不受此门影响。
     if ([row[@"info"][@"locked"] boolValue] ||
         [row[@"action"] isEqualToString:@"需解锁"]) {
@@ -9101,9 +9127,9 @@ heightForRowAtIndexPath:(NSIndexPath *)indexPath {
         LCNPShowAlert(self, @"需解锁",
             sourceName.length > 0
                 ? [NSString stringWithFormat:
-                      @"该更新来自锁定源「%@」，请先到「软件源」中解锁该源，再回来更新。",
+                      @"该更新来自锁定源「%@」，请先到「源」中解锁该源，再回来更新。",
                       sourceName]
-                : @"该更新来自锁定源，请先到「软件源」中解锁该源，再回来更新。");
+                : @"该更新来自锁定源，请先到「源」中解锁该源，再回来更新。");
         return;
     }
     if ([self.pendingUpdateBundleIDs containsObject:rowKey]) return;

@@ -377,7 +377,7 @@ static char LCNPEdgeSwipeBackTriggeredKey;
 }
 
 - (void)lcnp_installEdgeSwipeBackWithTarget:(id)target action:(SEL)action {
-    // 自定义返回与系统 interactive pop 只留一套：设置根页、软件源、
+    // 自定义返回与系统 interactive pop 只留一套：设置根页、源、
     // 模块等页面返回去向是桌面而非导航栈上一级，两套同开会双重返回。
     self.navigationController.interactivePopGestureRecognizer.enabled = NO;
     objc_setAssociatedObject(self, &LCNPEdgeSwipeBackTargetKey,
