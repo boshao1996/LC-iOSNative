@@ -4583,11 +4583,371 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
 
 @end
 
+#pragma mark - 清除缓存（原生设置·存储）
+
+// 清理口径（与大哥确认）：插件设置「原生设置」里直接清，不用关
+// 插件回 LC 原生设置。只清可再生缓存与卸载留下的空残留：
+// 宿主 Library/Caches、tmp、插件图标缓存、源图标/目录缓存、
+// 下载目录里已无任务对应的孤儿目录，以及 LC 文件目录下卸载
+// 残留的零字节文件与空目录（含无 Info.plist 的空 .app 残骸、
+// 无已装应用对应的空数据容器）。严守不删：已装应用本体与
+// 数据容器内容、Tweaks 模块、设置/源列表/桌面存档、自定义
+// 图标与背景、插件备份、下载任务表与仍有任务（含失败待重试、
+// 已下完待安装）的已下分段。拿不准（符号链接、plist/json/
+// dylib、非空未知容器）一律不删。
+
+static NSString *LCNPStandardPath(NSURL *url) {
+    return url.path.stringByStandardizingPath ?: @"";
+}
+
+static BOOL LCNPPathIsSymlink(NSString *path) {
+    struct stat info;
+    if (path.length == 0 ||
+        lstat(path.fileSystemRepresentation, &info) != 0) {
+        return NO;
+    }
+    return S_ISLNK(info.st_mode);
+}
+
+/// 递归算大小：符号链接只算链接本身不跟随目标，防把目标
+/// 大小算进可清量、更防误删目标内容。
+static unsigned long long LCNPPathSize(NSURL *url) {
+    @try {
+        NSString *path = url.path;
+        struct stat info;
+        if (path.length == 0 ||
+            lstat(path.fileSystemRepresentation, &info) != 0) {
+            return 0;
+        }
+        if (!S_ISDIR(info.st_mode)) {
+            return S_ISREG(info.st_mode)
+                ? (unsigned long long)MAX(info.st_size, 0) : 0;
+        }
+        unsigned long long total = 0;
+        NSArray<NSURL *> *children = [[NSFileManager defaultManager]
+            contentsOfDirectoryAtURL:url
+            includingPropertiesForKeys:nil
+            options:0 error:NULL];
+        for (NSURL *child in children) {
+            total += LCNPPathSize(child);
+        }
+        return total;
+    } @catch (NSException *exception) {
+        return 0;
+    }
+}
+
+static void LCNPAddCacheTarget(NSMutableArray<NSURL *> *targets,
+                               NSMutableSet<NSString *> *seen,
+                               NSURL *url) {
+    NSString *path = LCNPStandardPath(url);
+    if (path.length == 0 || [seen containsObject:path]) return;
+    // 祖先已在清理名单里，子项不用重复登记（大小不重复算）。
+    for (NSString *existing in seen) {
+        if ([path hasPrefix:[existing stringByAppendingString:@"/"]]) {
+            return;
+        }
+    }
+    [seen addObject:path];
+    [targets addObject:[NSURL fileURLWithPath:path]];
+}
+
+static NSURL *LCNPDocumentsURL(void) {
+    return [[[NSFileManager defaultManager]
+        URLsForDirectory:NSDocumentDirectory
+               inDomains:NSUserDomainMask] firstObject];
+}
+
+/// 应用组容器：与 sharedApplicationsURL 同口径反推
+/// （group/LiveContainer/Applications 上两级），取不到再问宿主。
+static NSURL *LCNPGroupContainerURL(void) {
+    NSURL *shared = [LCNPEnv sharedApplicationsURL];
+    if (shared != nil) {
+        return [[shared URLByDeletingLastPathComponent]
+            URLByDeletingLastPathComponent];
+    }
+    @try {
+        NSString *groupID = LCNPStringFromObject(
+            LCNPCallObjectClassMethod(@"LCSharedUtils", @"appGroupID"));
+        if (groupID.length > 0) {
+            return [[NSFileManager defaultManager]
+                containerURLForSecurityApplicationGroupIdentifier:groupID];
+        }
+    } @catch (NSException *exception) {
+    }
+    return nil;
+}
+
+/// 已装应用与数据容器的保护路径集（标准化绝对路径）。
+static NSSet<NSString *> *LCNPProtectedPaths(void) {
+    NSMutableSet<NSString *> *protectedPaths = [NSMutableSet set];
+    NSURL *documents = LCNPDocumentsURL();
+    NSURL *group = LCNPGroupContainerURL();
+    // Tweaks 模块两处都不碰（原生 Documents 与应用组各一份）。
+    if (documents != nil) {
+        [protectedPaths addObject:LCNPStandardPath(
+            [documents URLByAppendingPathComponent:@"Tweaks"
+                                       isDirectory:YES])];
+    }
+    if (group != nil) {
+        [protectedPaths addObject:LCNPStandardPath(
+            [group URLByAppendingPathComponent:@"LiveContainer/Tweaks"
+                                   isDirectory:YES])];
+    }
+    // 自定义图标（用户资产，不是缓存）。
+    for (NSURL *base in @[documents ?: [NSNull null],
+                          group ?: [NSNull null]]) {
+        if (![base isKindOfClass:[NSURL class]]) continue;
+        [protectedPaths addObject:LCNPStandardPath(
+            [base URLByAppendingPathComponent:
+                @"LC-iOSNative/CustomIcons" isDirectory:YES])];
+    }
+    @try {
+        for (LCNPAppModel *app in [LCNPEnv scanApps]) {
+            if (app.appURL != nil) {
+                [protectedPaths addObject:LCNPStandardPath(app.appURL)];
+            }
+            NSMutableSet<NSString *> *folders = [NSMutableSet set];
+            if (app.dataUUID.length > 0) [folders addObject:app.dataUUID];
+            for (NSDictionary *container in
+                 [LCNPEnv containersForApp:app]) {
+                NSString *folder =
+                    LCNPStringFromObject(container[@"folderName"]);
+                if (folder.length > 0) [folders addObject:folder];
+            }
+            for (NSString *folder in folders) {
+                // 容器名必须是单个路径分量，异常名不拼路径。
+                if ([folder containsString:@"/"] ||
+                    [folder isEqualToString:@"."] ||
+                    [folder isEqualToString:@".."]) {
+                    continue;
+                }
+                if (documents != nil) {
+                    [protectedPaths addObject:LCNPStandardPath(
+                        [documents URLByAppendingPathComponent:
+                            [@"Data/Application"
+                                stringByAppendingPathComponent:folder]
+                            isDirectory:YES])];
+                }
+                if (group != nil) {
+                    [protectedPaths addObject:LCNPStandardPath(
+                        [group URLByAppendingPathComponent:
+                            [@"LiveContainer/Data/Application"
+                                stringByAppendingPathComponent:folder]
+                            isDirectory:YES])];
+                }
+            }
+        }
+    } @catch (NSException *exception) {
+    }
+    return protectedPaths;
+}
+
+/// 空残留判定：子树全部是零字节文件/空目录才算空残留，
+/// 收集其中的零字节文件与空目录。保护路径、符号链接、
+/// plist/json/dylib、非空文件都会让整棵子树判非空不删。
+static BOOL LCNPCollectEmptyResidue(NSURL *url, NSInteger depth,
+    NSSet<NSString *> *protectedPaths,
+    NSMutableArray<NSURL *> *targets, NSMutableSet<NSString *> *seen) {
+    @try {
+        NSString *path = LCNPStandardPath(url);
+        if (path.length == 0 || [protectedPaths containsObject:path] ||
+            LCNPPathIsSymlink(path)) {
+            return NO;
+        }
+        struct stat info;
+        if (lstat(path.fileSystemRepresentation, &info) != 0) {
+            return NO;
+        }
+        NSString *name = url.lastPathComponent ?: @"";
+        if (!S_ISDIR(info.st_mode)) {
+            if ([name isEqualToString:@".DS_Store"]) {
+                LCNPAddCacheTarget(targets, seen, url);
+                return YES;
+            }
+            if (!S_ISREG(info.st_mode) || info.st_size != 0) return NO;
+            NSString *extension = name.pathExtension.lowercaseString;
+            if ([extension isEqualToString:@"plist"] ||
+                [extension isEqualToString:@"json"] ||
+                [extension isEqualToString:@"dylib"]) {
+                return NO;
+            }
+            LCNPAddCacheTarget(targets, seen, url);
+            return YES;
+        }
+        if (depth > 4) return NO;
+        // 下载目录整棵不进空残留扫描：任务表与续传分段只由
+        // 孤儿判定管，零字节分段/空任务目录也不在这里动。
+        if ([name isEqualToString:@"Downloads"] &&
+            [LCNPStandardPath([url URLByDeletingLastPathComponent])
+                hasSuffix:@"LC-iOSNative/SourceBox"]) {
+            return NO;
+        }
+        // 已装应用包（有 Info.plist）整包不碰；无 Info.plist
+        // 且全空的 .app 是卸载残骸，整目录清掉。
+        BOOL isAppBundle =
+            [name.pathExtension caseInsensitiveCompare:@"app"] ==
+                NSOrderedSame;
+        if (isAppBundle &&
+            [[NSFileManager defaultManager] fileExistsAtPath:
+                [path stringByAppendingPathComponent:@"Info.plist"]]) {
+            return NO;
+        }
+        NSArray<NSURL *> *children = [[NSFileManager defaultManager]
+            contentsOfDirectoryAtURL:url
+            includingPropertiesForKeys:nil options:0 error:NULL];
+        if (children == nil) return NO;
+        NSMutableArray<NSURL *> *childTargets = [NSMutableArray array];
+        NSMutableSet<NSString *> *childSeen =
+            [NSMutableSet setWithSet:seen];
+        BOOL allEmpty = YES;
+        for (NSURL *child in children) {
+            if (!LCNPCollectEmptyResidue(child, depth + 1,
+                    protectedPaths, childTargets, childSeen)) {
+                allEmpty = NO;
+            }
+        }
+        if (!allEmpty) {
+            // 子树里有真内容：只清其中确认的空文件/空子目录，
+            // 本目录保留。
+            for (NSURL *target in childTargets) {
+                LCNPAddCacheTarget(targets, seen, target);
+            }
+            return NO;
+        }
+        // 整棵全空：只登记本目录一处，删除时整棵带走。
+        LCNPAddCacheTarget(targets, seen, url);
+        return YES;
+    } @catch (NSException *exception) {
+        return NO;
+    }
+}
+
+/// 收集全部可清目标（不删除）。后台队列调用。
+static NSArray<NSURL *> *LCNPCollectCacheTargets(void) {
+    NSMutableArray<NSURL *> *targets = [NSMutableArray array];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    NSFileManager *fileManager = [NSFileManager defaultManager];
+    NSURL *documents = LCNPDocumentsURL();
+    NSURL *group = LCNPGroupContainerURL();
+    NSMutableArray<NSURL *> *cacheDirectories = [NSMutableArray array];
+    NSURL *caches = [[fileManager URLsForDirectory:NSCachesDirectory
+                                          inDomains:NSUserDomainMask]
+        firstObject];
+    if (caches != nil) [cacheDirectories addObject:caches];
+    NSString *temporary = NSTemporaryDirectory();
+    if (temporary.length > 0) {
+        [cacheDirectories addObject:
+            [NSURL fileURLWithPath:temporary isDirectory:YES]];
+    }
+    NSMutableArray<NSURL *> *pluginBases = [NSMutableArray array];
+    if (documents != nil) [pluginBases addObject:documents];
+    if (group != nil &&
+        ![LCNPStandardPath(group) isEqualToString:
+            LCNPStandardPath(documents)]) {
+        [pluginBases addObject:group];
+    }
+    for (NSURL *base in pluginBases) {
+        for (NSString *relative in @[@"LC-iOSNative/IconCache",
+                                     @"LC-iOSNative/SourceBox/Icons",
+                                     @"LC-iOSNative/SourceBox/SourceCache"]) {
+            [cacheDirectories addObject:
+                [base URLByAppendingPathComponent:relative
+                                      isDirectory:YES]];
+        }
+    }
+    // 缓存目录只清内容、保留目录本身，宿主/插件下次写入不扑空。
+    for (NSURL *directory in cacheDirectories) {
+        NSArray<NSURL *> *children = [fileManager
+            contentsOfDirectoryAtURL:directory
+            includingPropertiesForKeys:nil options:0 error:NULL];
+        for (NSURL *child in children) {
+            LCNPAddCacheTarget(targets, seen, child);
+        }
+    }
+    // 下载孤儿目录：任务表里已无对应任务的目录才清；任务表
+    // 读不出就整项跳过，宁可不清也不误删续传分段。
+    for (NSURL *base in pluginBases) {
+        NSURL *downloads = [base URLByAppendingPathComponent:
+            @"LC-iOSNative/SourceBox/Downloads" isDirectory:YES];
+        NSData *jobsData = [NSData dataWithContentsOfURL:
+            [downloads URLByAppendingPathComponent:@"jobs.json"]];
+        id jobs = jobsData.length > 0
+            ? [NSJSONSerialization JSONObjectWithData:jobsData
+                                              options:0 error:NULL]
+            : nil;
+        if (![jobs isKindOfClass:[NSArray class]]) continue;
+        NSMutableSet<NSString *> *jobIDs = [NSMutableSet set];
+        for (id job in (NSArray *)jobs) {
+            if ([job isKindOfClass:[NSDictionary class]] &&
+                [job[@"id"] isKindOfClass:[NSString class]]) {
+                [jobIDs addObject:job[@"id"]];
+            }
+        }
+        NSArray<NSURL *> *children = [fileManager
+            contentsOfDirectoryAtURL:downloads
+            includingPropertiesForKeys:@[NSURLIsDirectoryKey]
+            options:0 error:NULL];
+        for (NSURL *child in children) {
+            NSNumber *isDirectory = nil;
+            [child getResourceValue:&isDirectory
+                             forKey:NSURLIsDirectoryKey error:NULL];
+            if (isDirectory != nil && !isDirectory.boolValue) continue;
+            if ([jobIDs containsObject:child.lastPathComponent]) {
+                continue;
+            }
+            LCNPAddCacheTarget(targets, seen, child);
+        }
+    }
+    // 卸载空残留：Documents 与应用组 LiveContainer 两棵树。
+    NSSet<NSString *> *protectedPaths = LCNPProtectedPaths();
+    NSMutableArray<NSURL *> *roots = [NSMutableArray array];
+    if (documents != nil) [roots addObject:documents];
+    if (group != nil) {
+        [roots addObject:[group URLByAppendingPathComponent:
+            @"LiveContainer" isDirectory:YES]];
+        [roots addObject:[group URLByAppendingPathComponent:
+            @"LC-iOSNative" isDirectory:YES]];
+    }
+    for (NSURL *root in roots) {
+        NSArray<NSURL *> *children = [fileManager
+            contentsOfDirectoryAtURL:root
+            includingPropertiesForKeys:nil options:0 error:NULL];
+        for (NSURL *child in children) {
+            // 下载目录由孤儿判定单独管，空残留扫描不进，
+            // 免得动到任务表与续传分段。
+            if ([child.lastPathComponent isEqualToString:@"Downloads"] &&
+                [LCNPStandardPath([child URLByDeletingLastPathComponent])
+                    hasSuffix:@"LC-iOSNative/SourceBox"]) {
+                continue;
+            }
+            LCNPCollectEmptyResidue(child, 1, protectedPaths,
+                                    targets, seen);
+        }
+    }
+    return targets;
+}
+
+static unsigned long long LCNPcacheTargetsSize(
+    NSArray<NSURL *> *targets) {
+    unsigned long long total = 0;
+    for (NSURL *target in targets) total += LCNPPathSize(target);
+    return total;
+}
+
+static NSString *LCNPByteCountText(unsigned long long bytes) {
+    return [NSByteCountFormatter
+        stringFromByteCount:(long long)bytes
+                 countStyle:NSByteCountFormatterCountStyleFile];
+}
+
 #pragma mark - 原生设置（同 defaults 逐项补齐）
 
 // 只留多任务、外观、杂项三区，全部写 LC 同一 defaults（standard
 // 或应用组，键名原样）。
 @interface LCNPNativeSettingsViewController ()
+@property (nonatomic, copy) NSString *cacheDetailText;
+@property (nonatomic, assign) BOOL cacheBusy;
 - (NSArray<NSDictionary *> *)nativeSections;
 @end
 
@@ -4603,6 +4963,106 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [self lcnp_installEdgeSwipeBackWithTarget:nil action:NULL];
     self.navigationItem.largeTitleDisplayMode =
         UINavigationItemLargeTitleDisplayModeNever;
+    [self refreshCacheSize];
+}
+
+/// 后台统计可清大小，算完回主线程刷新存储行。
+- (void)refreshCacheSize {
+    self.cacheDetailText = @"计算中…";
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(
+        QOS_CLASS_UTILITY, 0), ^{
+        unsigned long long bytes =
+            LCNPcacheTargetsSize(LCNPCollectCacheTargets());
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            if (strongSelf == nil) return;
+            strongSelf.cacheDetailText = bytes > 0
+                ? [NSString stringWithFormat:@"可清理约 %@",
+                      LCNPByteCountText(bytes)]
+                : @"暂无可清理的缓存";
+            [strongSelf.tableView reloadData];
+        });
+    });
+}
+
+/// 二次确认后后台清理：逐项容错，单个失败不中断，
+/// 结果如实报释放大小与失败数。
+- (void)confirmClearCache {
+    if (self.cacheBusy) return;
+    UIAlertController *alert = [UIAlertController
+        alertControllerWithTitle:@"清除缓存"
+        message:@"将清理插件与 LC 的缓存、临时文件、源图标与"
+            @"目录缓存、无任务对应的下载残留，以及卸载后留下的"
+            @"空文件与空目录。\n\n不会删除已安装应用与数据、"
+            @"模块、设置与源列表、自定义图标与背景，也不会动"
+            @"正在下载或待重试任务的已下进度。"
+        preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消"
+        style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:@"清除"
+        style:UIAlertActionStyleDestructive
+        handler:^(UIAlertAction *action) {
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            if (strongSelf == nil || strongSelf.cacheBusy) return;
+            strongSelf.cacheBusy = YES;
+            strongSelf.cacheDetailText = @"清理中…";
+            [strongSelf.tableView reloadData];
+            dispatch_async(dispatch_get_global_queue(
+                QOS_CLASS_UTILITY, 0), ^{
+                NSArray<NSURL *> *targets = LCNPCollectCacheTargets();
+                // 深路径先删，父目录随后整棵带走不重复报错。
+                NSArray<NSURL *> *ordered = [targets
+                    sortedArrayUsingComparator:
+                    ^NSComparisonResult(NSURL *a, NSURL *b) {
+                        return [@(b.path.length)
+                            compare:@(a.path.length)];
+                    }];
+                unsigned long long freed = 0;
+                NSInteger removed = 0;
+                NSInteger failed = 0;
+                NSFileManager *fileManager =
+                    [NSFileManager defaultManager];
+                for (NSURL *target in ordered) {
+                    @try {
+                        if (![fileManager
+                                fileExistsAtPath:target.path]) {
+                            continue;
+                        }
+                        unsigned long long size =
+                            LCNPPathSize(target);
+                        NSError *error = nil;
+                        if ([fileManager removeItemAtURL:target
+                                                   error:&error]) {
+                            freed += size;
+                            removed += 1;
+                        } else {
+                            failed += 1;
+                        }
+                    } @catch (NSException *exception) {
+                        failed += 1;
+                    }
+                }
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    __strong typeof(weakSelf) innerSelf = weakSelf;
+                    if (innerSelf == nil) return;
+                    innerSelf.cacheBusy = NO;
+                    [innerSelf refreshCacheSize];
+                    NSString *message = failed > 0
+                        ? [NSString stringWithFormat:
+                            @"已释放 %@，清理 %ld 项，%ld 项没清掉"
+                            @"（可能正在使用），稍后再试。",
+                            LCNPByteCountText(freed),
+                            (long)removed, (long)failed]
+                        : [NSString stringWithFormat:
+                            @"已释放 %@，清理 %ld 项。",
+                            LCNPByteCountText(freed), (long)removed];
+                    LCNPShowAlert(innerSelf, @"清除完成", message);
+                });
+            });
+        }]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 
 - (NSUserDefaults *)defaultsForStore:(NSString *)store {
@@ -4715,6 +5175,15 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
                 key:@"LCDontSignApp" store:@"group" default:NO
                 symbol:@"signature" color:[UIColor systemRedColor]],
         ]}];
+    [sections addObject:@{
+        @"title": @"存储",
+        @"footer": @"清除缓存与卸载残留的空文件，不动应用与数据。",
+        @"rows": @[
+            @{@"kind": @"action", @"action": @"clearCache",
+              @"title": @"清除缓存", @"detail": @"",
+              @"symbol": @"trash.fill",
+              @"color": [UIColor systemOrangeColor]},
+        ]}];
     return sections;
 }
 
@@ -4736,6 +5205,9 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
 }
 
 - (NSString *)detailForRow:(NSDictionary *)row {
+    if ([row[@"kind"] isEqualToString:@"action"]) {
+        return self.cacheDetailText ?: @"计算中…";
+    }
     NSString *detail = row[@"detail"] ?: @"";
     if ([row[@"kind"] isEqualToString:@"slider"]) {
         double value = [[self defaultsForStore:row[@"store"]]
@@ -4783,6 +5255,16 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
             forControlEvents:UIControlEventValueChanged];
         cell.accessoryView = slider;
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
+    } else if ([row[@"kind"] isEqualToString:@"action"]) {
+        if (self.cacheBusy) {
+            UIActivityIndicatorView *spinner =
+                [[UIActivityIndicatorView alloc]
+                    initWithActivityIndicatorStyle:
+                        UIActivityIndicatorViewStyleMedium];
+            [spinner startAnimating];
+            cell.accessoryView = spinner;
+            cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        }
     } else {
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
     }
@@ -4817,6 +5299,11 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
 - (void)tableView:(UITableView *)tableView
     didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    NSDictionary *row =
+        [self nativeSections][indexPath.section][@"rows"][indexPath.row];
+    if ([row[@"action"] isEqualToString:@"clearCache"]) {
+        [self confirmClearCache];
+    }
 }
 
 @end
