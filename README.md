@@ -1,6 +1,6 @@
 # LC-iOSNative
 
-照 iOS 原生效果打磨的 LiveContainer 插件：桌面、进 / 关应用、软件源下载与更新、模块与设置，一处齐全。当前正式版 v1.3（Latest）。
+照 iOS 原生效果打磨的 LiveContainer 插件：桌面、进 / 关应用、软件源下载与更新、模块与设置，一处齐全。当前正式版 v1.4（Latest）。
 
 仓库：https://github.com/boshao1996/LC-iOSNative
 
@@ -17,11 +17,19 @@
 
 ## 安装
 
-1. 打开 LiveContainer，进 **Tweaks**，导入 `LC-iOSNative_v1.3.dylib`。
+新版官方 LiveContainer（带「插件管理」）：
+
+1. 把 `LC-iOSNative_v1.4.dylib` 放进 `Tweaks/UIAddOns`，或进「模块」→ `UIAddOns` 文件夹，点右上角 `+` 导入（导入后自动签名）。
+2. 手动放进的，再进「模块」→ `UIAddOns` 文件夹，点右上角「签名」。
+3. 在「设置」→「插件管理」确认「启用插件」与外部插件开关已开。
+4. **完全退出 LC 再重新打开**，桌面生效。
+
+旧版 LiveContainer：
+
+1. 打开 LiveContainer，进 **Tweaks**，导入 `LC-iOSNative_v1.4.dylib`。
 2. 点签名按钮重签。
-3. 进 **Settings**，在底部连点版本号 **5 次**，解锁开发者设置。
-4. 进 **Developer Settings**，打开 **Load Tweaks to LiveContainer Itself**。
-5. **完全退出 LC 再重新打开**，桌面生效。
+3. 打开「将插件加载到 LiveContainer 本身」。
+4. **完全退出 LC 再重新打开**，桌面生效。
 
 与三合一同时开会打架，测本插件前先停用三合一。
 
@@ -29,7 +37,7 @@
 
 ## 版本规则
 
-- 只发正式版，当前 **v1.3** 为 Latest
+- 只发正式版，当前 **v1.4** 为 Latest
 - Release 标题 `LC-iOSNative_v<版本>`、附件包名、插件内部版本号三者对上
 - 替换发布不升版：删旧 Release 与同名标签后同标签重发，刷新发布时间
 
