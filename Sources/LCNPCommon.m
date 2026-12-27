@@ -2390,6 +2390,10 @@ static id LCNPAppInfoInitSwizzled(id target, SEL selector, id bundlePath) {
 
 /// lcGuestAppId / guestAppInfo 的空值（nil、空字符串、空字典）都视为「没有客体标识」。
 /// 宿主进程里这两个私有方法可能返回 @"" / @{} 而不是 nil，不能因此把宿主误判成客体。
+/// 官方 LC Nightly（20261227 起）从 Tweaks/UIAddOns 加载宿主插件时，会先把
+/// guestAppInfo 设为 @{@"LCTweakFolder": @"UIAddOns"} 再加载 TweakLoader；
+/// 该键只是插件文件夹标记，不是客体标识，判定时剔除。字典里只要还有其他键，
+/// 仍视为客体，避免经典客体被误判成宿主装桌面。
 + (BOOL)hasGuestMarkerObject:(id)object {
     if (object == nil) {
         return NO;
@@ -2398,7 +2402,12 @@ static id LCNPAppInfoInitSwizzled(id target, SEL selector, id bundlePath) {
         return [(NSString *)object length] > 0;
     }
     if ([object isKindOfClass:[NSDictionary class]]) {
-        return [(NSDictionary *)object count] > 0;
+        for (id key in (NSDictionary *)object) {
+            if (![key isEqual:@"LCTweakFolder"]) {
+                return YES;
+            }
+        }
+        return NO;
     }
     return YES;
 }
