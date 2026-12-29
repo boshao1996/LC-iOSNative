@@ -9933,6 +9933,7 @@ typedef NS_ENUM(NSInteger, LCNPDesktopMode) {
             [self clearLaunchVisuals];
             self.desktopWindow.windowLevel = UIWindowLevelNormal + 1.0;
             self.desktopWindow.alpha = 1.0;
+            self.desktopWindow.userInteractionEnabled = YES;
             [self.desktopWindow makeKeyAndVisible];
         }
     } else if (self.mode == LCNPDesktopModeAutoHiddenByGuest ||
@@ -10126,6 +10127,7 @@ typedef NS_ENUM(NSInteger, LCNPDesktopMode) {
     self.mode = LCNPDesktopModeVisible;
     self.escapeWindow.hidden = YES;
     self.desktopWindow.windowLevel = UIWindowLevelNormal + 1.0;
+    self.desktopWindow.userInteractionEnabled = YES;
     [self.desktopWindow makeKeyAndVisible];
     [self.desktopViewController selectTab:tab];
     // 回桌面/设置动画已完成才恢复桌面方向：iPhone 竖屏、
@@ -10180,6 +10182,7 @@ typedef NS_ENUM(NSInteger, LCNPDesktopMode) {
         self.desktopWindow.windowLevel = UIWindowLevelNormal + 1.0;
         self.desktopWindow.alpha = 1.0;
         self.desktopWindow.hidden = NO;
+        self.desktopWindow.userInteractionEnabled = YES;
         [self.desktopViewController selectTab:0];
         [self.desktopWindow layoutIfNeeded];
         [self.desktopViewController.view layoutIfNeeded];
@@ -10309,6 +10312,7 @@ typedef NS_ENUM(NSInteger, LCNPDesktopMode) {
             self.mode = LCNPDesktopModeVisible;
             self.escapeWindow.hidden = YES;
             self.desktopWindow.hidden = NO;
+            self.desktopWindow.userInteractionEnabled = YES;
             return;
         }
         if (self.mode == LCNPDesktopModeHiddenToNative) {
@@ -10317,6 +10321,10 @@ typedef NS_ENUM(NSInteger, LCNPDesktopMode) {
             return;
         }
         if (guestVisible) {
+            // 客体一到前台桌面立刻禁触摸：桌面窗在原生窗之上，
+            // 过渡期残留/UnderGuest 露着时若仍可点，触摸会落到
+            // 桌面而不是应用（像在点桌面）。回桌面路径再恢复。
+            self.desktopWindow.userInteractionEnabled = NO;
             // 打开展开动画未完时客体先可见：等展开走完、克隆
             // 淡出后再藏桌面交接，不半路截断动画硬切到客体。
             if (self.mode == LCNPDesktopModeVisible &&
@@ -10380,6 +10388,8 @@ typedef NS_ENUM(NSInteger, LCNPDesktopMode) {
     self.desktopWindow.windowLevel = UIWindowLevelNormal + 1.0;
     self.desktopWindow.alpha = 1.0;
     self.desktopWindow.hidden = NO;
+    // 只作过渡底图，绝不接客体前台的触摸。
+    self.desktopWindow.userInteractionEnabled = NO;
     [self.desktopWindow layoutIfNeeded];
     (void)guestWindow;
 }
@@ -10407,6 +10417,7 @@ typedef NS_ENUM(NSInteger, LCNPDesktopMode) {
     self.desktopWindow.windowLevel = UIWindowLevelNormal + 1.0;
     self.desktopWindow.alpha = 1.0;
     self.desktopWindow.hidden = NO;
+    self.desktopWindow.userInteractionEnabled = YES;
     if (self.desktopWindow != nil) {
         [self.desktopWindow makeKeyAndVisible];
     }
@@ -10424,6 +10435,7 @@ typedef NS_ENUM(NSInteger, LCNPDesktopMode) {
     }
     self.mode = LCNPDesktopModeAutoHiddenByGuest;
     [self.desktopViewController resetLaunchVisualsAnimated:NO];
+    self.desktopWindow.userInteractionEnabled = NO;
     self.desktopWindow.hidden = YES;
 }
 
@@ -10509,6 +10521,7 @@ typedef NS_ENUM(NSInteger, LCNPDesktopMode) {
     self.mode = LCNPDesktopModeVisible;
     self.escapeWindow.hidden = YES;
     self.desktopWindow.windowLevel = UIWindowLevelNormal + 1.0;
+    self.desktopWindow.userInteractionEnabled = YES;
     if (self.desktopWindow != nil) {
         [self.desktopWindow makeKeyAndVisible];
     }

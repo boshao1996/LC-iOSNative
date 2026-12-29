@@ -213,6 +213,7 @@ static IMP LCNPFloatingBallOriginalSendEventIMP = NULL;
 - (void)hideForIdle;
 - (void)performLongPress;
 - (void)refreshFloatingBallVisibility;
+- (void)applyIdleWakeCaptureBackground;
 @end
 
 @implementation LCNPFloatingBallManager
@@ -322,6 +323,7 @@ static IMP LCNPFloatingBallOriginalSendEventIMP = NULL;
         [self cancelIdleTimers]; // 收竖列可能刚排了闲置计时，关球后一并停
         self.idleHidden = NO;
         self.idleStage = LCNPFloatingBallIdleStageNormal;
+        [self applyIdleWakeCaptureBackground];
         self.window.hidden = YES;
         return;
     }
@@ -346,10 +348,12 @@ static IMP LCNPFloatingBallOriginalSendEventIMP = NULL;
         // 旁听摸任意处唤回（触摸穿透不挡客体），不靠客体进程
         // 加载本插件发通知，也就不必往 global 复制重复插件。
         self.window.alpha = 1.0;
+        [self applyIdleWakeCaptureBackground];
         self.window.hidden = NO;
         self.ball.accessibilityElementsHidden = YES;
         return;
     }
+    [self applyIdleWakeCaptureBackground];
     self.window.hidden = NO;
     self.ball.hidden = NO;
     self.ball.accessibilityElementsHidden = NO;
@@ -373,6 +377,7 @@ static IMP LCNPFloatingBallOriginalSendEventIMP = NULL;
         if (scene != nil) {
             self.window.frame = scene.coordinateSpace.bounds;
         }
+        [self applyIdleWakeCaptureBackground];
         return YES;
     }
     UIWindowScene *scene = [LCNPEnv foregroundWindowScene];
@@ -385,16 +390,15 @@ static IMP LCNPFloatingBallOriginalSendEventIMP = NULL;
     LCNPApplyAppearanceModeToWindow(window);
     window.frame = scene.coordinateSpace.bounds;
     window.windowLevel = UIWindowLevelStatusBar + 2.0;
-    // 全屏保留 1% 微透明底：闲置隐藏球 alpha 为 0 时，若窗口
-    // 整面全透明，窗口服务器会整窗跳过、触摸直达客体进程，
-    // 本窗口 hitTest 根本不被调用，摸任意处唤不回（真机
-    // f3dd6e6 仍不出来）。别的悬浮插件闲置只淡化不全透明，
-    // 靠这层微透明让触摸先经本窗口 hitTest 旁听、再返回 nil
-    // 穿透客体。1% 黑肉眼不可见，不生成 global 重复插件。
-    window.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.01];
+    // 微透明底只在闲置完全隐藏时临时开启（见
+    // applyIdleWakeCaptureBackground）：球可见时整面全透明，
+    // 触摸直达客体，应用可点；球隐藏时靠 1% 底让 hitTest
+    // 接到唤回这一摸，唤回瞬间立即撤底。上一版常开 1% 底
+    // 把客体触摸全截走，应用没法点击（d4c992b）。
+    window.backgroundColor = [UIColor clearColor];
     LCNPSceneRootViewController *root =
         [[LCNPSceneRootViewController alloc] init];
-    root.view.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.01];
+    root.view.backgroundColor = [UIColor clearColor];
     root.view.userInteractionEnabled = YES;
     __weak typeof(self) weakSelf = self;
     root.onSizeChange = ^(CGSize size) {
@@ -430,6 +434,14 @@ static IMP LCNPFloatingBallOriginalSendEventIMP = NULL;
             strongSelf.idleStage == LCNPFloatingBallIdleStageNormal) return;
         if (now - strongSelf.lastOutsideTouchNoteTime < 0.3) return;
         strongSelf.lastOutsideTouchNoteTime = now;
+        // 同步撤掉微透明底再返回 nil：这一摸之后窗口整面
+        // 全透明，后续触摸直达客体，应用恢复可点；桌面窗
+        // 客体前台时已禁触摸，不会落到桌面抢这一摸。
+        if (strongSelf.idleHidden) {
+            strongSelf.window.backgroundColor = [UIColor clearColor];
+            strongSelf.rootViewController.view.backgroundColor =
+                [UIColor clearColor];
+        }
         dispatch_async(dispatch_get_main_queue(), ^{
             @try {
                 [strongSelf noteScreenTouchBegan];
@@ -637,6 +649,20 @@ static void LCNPInstallScreenTouchHook(BOOL observeGuestTouch) {
     addStageTimer(hideDelay, LCNPFloatingBallIdleStageHidden);
 }
 
+/// 闲置完全隐藏时窗口/根视图留 1% 微透明底：整面全透明时
+/// 窗口服务器整窗跳过、hitTest 不被调用，摸任意处唤不回；
+/// 1% 底让这一摸先经 hitTest 旁听唤回。球可见/贴边露半/
+/// 关球时立即恢复整面全透明，触摸直达客体，应用可点。
+/// 两者只差闲置隐藏这一小段时间，不常开截触摸。
+- (void)applyIdleWakeCaptureBackground {
+    if (self.window == nil) return;
+    UIColor *background = self.idleHidden
+        ? [UIColor colorWithWhite:0.0 alpha:0.01]
+        : [UIColor clearColor];
+    self.window.backgroundColor = background;
+    self.rootViewController.view.backgroundColor = background;
+}
+
 - (void)hideForIdle {
     if (![LCNPSettings floatingBallIdleHideEnabled]) return;
     self.idleHidden = YES;
@@ -654,6 +680,7 @@ static void LCNPInstallScreenTouchHook(BOOL observeGuestTouch) {
         // 窗口不真藏：球已淡到 alpha 0，窗口留着 hitTest 旁听
         // 摸任意处唤回，触摸穿透客体照常操作。
         if (self.idleHidden) {
+            [self applyIdleWakeCaptureBackground];
             self.window.hidden = NO;
             self.ball.accessibilityElementsHidden = YES;
         }
@@ -678,6 +705,7 @@ static void LCNPInstallScreenTouchHook(BOOL observeGuestTouch) {
     self.idleHidden = NO;
     self.idleStage = LCNPFloatingBallIdleStageNormal;
     if (![self ensureWindow]) return;
+    [self applyIdleWakeCaptureBackground];
     self.window.hidden = NO;
     self.ball.hidden = NO;
     self.ball.accessibilityElementsHidden = NO;
