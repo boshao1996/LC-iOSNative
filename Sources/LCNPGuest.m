@@ -1685,6 +1685,7 @@ static void LCNPVideoSignalCallback(CFNotificationCenterRef center,
 - (void)stretchGuestViewToFullScreen:(UIViewController *)viewController;
 - (void)startFastChromeSuppressionForViewController:(UIViewController *)viewController;
 - (void)noteDecoratedViewControllerCreated:(UIViewController *)viewController;
+- (void)hideNativeDockHostingViews;
 - (void)noteNativeGuestDismissalForViewController:(UIViewController *)viewController
                                          minimize:(BOOL)minimize;
 - (BOOL)callPluginGuestDismissalSelector:(NSString *)selectorName
@@ -1859,6 +1860,7 @@ static void LCNPVideoSignalCallback(CFNotificationCenterRef center,
     // 不调用原 showDock：灰坞不出现、不抢边缘手势。self 就是坞管理器
     // 实例，直接置折叠不经 shared；再重申抑制状态兜底。
     [[LCNPGuestManager sharedManager] setNativeDockCollapsed:self];
+    [[LCNPGuestManager sharedManager] hideNativeDockHostingViews];
     [[LCNPGuestManager sharedManager] suppressNativeMultitaskChrome];
 }
 @end
@@ -2341,9 +2343,47 @@ static void LCNPKeepAliveScheduleRetries(void) {
         cls = NSClassFromString(
             @"LiveContainerSwiftUI.DecoratedAppSceneViewController");
     }
+    if (cls == Nil) {
+        // 模块名随 LC 版本变时裸名/已知前缀都取不到，钩子全装不上，
+        // 原生坞蓝箭头露满轮询间隔。扫类表按后缀兜底。
+        int count = objc_getClassList(NULL, 0);
+        if (count > 0) {
+            Class *classes = (Class *)malloc(sizeof(Class) * count);
+            count = objc_getClassList(classes, count);
+            for (int i = 0; i < count; i++) {
+                NSString *name = NSStringFromClass(classes[i]);
+                if ([name hasSuffix:@".DecoratedAppSceneViewController"] ||
+                    [name isEqualToString:@"DecoratedAppSceneViewController"]) {
+                    cls = classes[i];
+                    break;
+                }
+            }
+            free(classes);
+        }
+    }
     return cls;
 }
 
+static Class LCNPClassWithSuffix(NSString *suffix) {
+    Class cls = NSClassFromString(suffix);
+    if (cls != Nil) return cls;
+    cls = NSClassFromString(
+        [@"LiveContainerSwiftUI." stringByAppendingString:suffix]);
+    if (cls != Nil) return cls;
+    int count = objc_getClassList(NULL, 0);
+    if (count <= 0) return Nil;
+    Class *classes = (Class *)malloc(sizeof(Class) * count);
+    count = objc_getClassList(classes, count);
+    NSString *dotted = [@"." stringByAppendingString:suffix];
+    for (int i = 0; i < count; i++) {
+        if ([NSStringFromClass(classes[i]) hasSuffix:dotted]) {
+            cls = classes[i];
+            break;
+        }
+    }
+    free(classes);
+    return cls;
+}
 
 // 只钩目标类自己直接实现的方法：继承来的方法绝不碰（改它等于改超类）。
 static Method LCNPDirectInstanceMethod(Class cls, SEL selector) {
@@ -2398,6 +2438,9 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
         void (*setter)(id, SEL, BOOL) =
             (void (*)(id, SEL, BOOL))objc_msgSend;
         setter(dockManager, setCollapsed, YES);
+        // 折叠态仍露蓝箭头按钮；官方 hideDockToSide 把坞
+        // 滑到边外，配合摘 hosting view 双保险。
+        LCNPCallVoidInstanceMethod(dockManager, @"hideDockToSide");
     } @catch (NSException *exception) {
     }
 }
@@ -2408,12 +2451,11 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
     // view 挂到 windowHostingView，shared 必已存在，取它不触发 init。
     // 没客体时绝不调用——抢先碰 shared 会踩官方 init 的强解包崩溃。
     @try {
-        id dockManager = LCNPCallObjectClassMethod(
-            @"MultitaskDockManager", @"shared");
-        if (dockManager == nil) {
-            dockManager = LCNPCallObjectClassMethod(
-                @"LiveContainerSwiftUI.MultitaskDockManager", @"shared");
-        }
+        Class dockClass = LCNPClassWithSuffix(@"MultitaskDockManager");
+        id dockManager = dockClass != Nil
+            ? LCNPCallObjectClassMethod(
+                  NSStringFromClass(dockClass), @"shared")
+            : nil;
         [self setNativeDockCollapsed:dockManager];
     } @catch (NSException *exception) {
     }
@@ -2553,6 +2595,7 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
             return;
         }
         [strongSelf forceNativeDockCollapsed];
+        [strongSelf hideNativeDockHostingViews];
         [strongSelf stretchGuestViewToFullScreen:vc];
         [strongSelf forceMaximizeIfNeededForViewController:vc];
         [strongSelf hideNativeChromeViewsForViewController:vc];
@@ -2566,7 +2609,10 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
                          ((UIView *)nav).hidden ||
                          ((UIView *)nav).alpha <= 0.01;
         remaining -= 1;
-        if ((isMaximized && navHidden) || remaining <= 0) {
+        // showDock 是两层异步（addRunningApp 后再 showDock），
+        // 最大化/标题栏好了坞可能还没挂上：链跑满 3 秒再停，
+        // 每 50ms 摘坞 hosting view，蓝箭头不露。
+        if (remaining <= 0) {
             objc_setAssociatedObject(vc, kFastSuppressKey, nil,
                                      OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             tick = nil;
@@ -2601,6 +2647,7 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
                 installWakeGestureOnView:ancestor];
             ancestor = ancestor.superview;
         }
+        [self hideNativeDockHostingViews];
         [self startFastChromeSuppressionForViewController:viewController];
         [self hideNativeChromeViewsForViewController:viewController];
         // setupDecoratedView 里那次 updateVerticalConstraints 是在
@@ -2668,11 +2715,7 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
             }
         }
         if (!LCNPNativeDockHookInstalled) {
-            Class dockClass = NSClassFromString(@"MultitaskDockManager");
-            if (dockClass == Nil) {
-                dockClass = NSClassFromString(
-                    @"LiveContainerSwiftUI.MultitaskDockManager");
-            }
+            Class dockClass = LCNPClassWithSuffix(@"MultitaskDockManager");
             Method hooked = class_getInstanceMethod(
                 [NSObject class], @selector(lcnp_showDock));
             if (dockClass != Nil && hooked != NULL) {
@@ -2748,6 +2791,40 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
     }
 }
 
+/// 原生坞 hosting view 直接摘除：蓝箭头就是折叠坞按钮，
+/// showDock 异步把 hosting view 加到主窗口并淡入。只靠
+/// showDock 钩子拦不住时（类名/签名变了钩子没装上），
+/// 客体创建与快速抑制链里每 50ms 扫一遍摘掉，不等
+/// 2 秒轮询露满两秒。贴边窄宽的 Hosting 子视图才摘，
+/// 桌面/悬浮球在各自窗口不会误伤。
+- (void)hideNativeDockHostingViews {
+    @try {
+        for (UIWindow *window in [LCNPEnv allWindows]) {
+            if (window.windowLevel != UIWindowLevelNormal) continue;
+            for (UIView *subview in [window.subviews copy]) {
+                if (subview == window.rootViewController.view) continue;
+                NSString *className = NSStringFromClass([subview class]);
+                if ([className rangeOfString:@"Hosting"].location ==
+                        NSNotFound) {
+                    continue;
+                }
+                CGRect frame = subview.frame;
+                BOOL nearEdge = CGRectGetMinX(frame) < 24.0 ||
+                    CGRectGetMaxX(frame) >
+                        CGRectGetWidth(window.bounds) - 24.0;
+                if (nearEdge && CGRectGetWidth(frame) <= 160.0 &&
+                    CGRectGetHeight(frame) >= 40.0) {
+                    subview.hidden = YES;
+                    subview.alpha = 0.0;
+                    subview.userInteractionEnabled = NO;
+                    [subview removeFromSuperview];
+                }
+            }
+        }
+    } @catch (NSException *exception) {
+    }
+}
+
 - (void)suppressNativeMultitaskChrome {
     if (LCNPSuppressingNativeChrome) return;
     LCNPSuppressingNativeChrome = YES;
@@ -2777,31 +2854,7 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
             dockCollapsed = [collapsed isKindOfClass:[NSNumber class]] &&
                             [collapsed boolValue];
         }
-        // 灰坞 hosting view 兜底隐藏：它直接挂在 LC 主窗口上
-        // （showDock 里 keyWindow.addSubview），贴左右边、窄宽；
-        // 桌面/悬浮球/过渡层都在各自窗口，不会误伤。
-        for (UIWindow *window in hasGuest
-                 ? [LCNPEnv allWindows] : (NSArray<UIWindow *> *)@[]) {
-            if (window.windowLevel != UIWindowLevelNormal) continue;
-            for (UIView *subview in [window.subviews copy]) {
-                if (subview == window.rootViewController.view) continue;
-                NSString *className = NSStringFromClass([subview class]);
-                if ([className rangeOfString:@"Hosting"].location ==
-                        NSNotFound) {
-                    continue;
-                }
-                CGRect frame = subview.frame;
-                BOOL nearEdge = CGRectGetMinX(frame) < 24.0 ||
-                    CGRectGetMaxX(frame) >
-                        CGRectGetWidth(window.bounds) - 24.0;
-                if (nearEdge && CGRectGetWidth(frame) <= 160.0 &&
-                    CGRectGetHeight(frame) >= 40.0) {
-                    subview.hidden = YES;
-                    subview.alpha = 0.0;
-                    subview.userInteractionEnabled = NO;
-                }
-            }
-        }
+        if (hasGuest) [self hideNativeDockHostingViews];
         // 每个客体：最大化 + 收标题栏。已收好就跳过，不反复触发
         // 官方 0.3 秒约束动画/安全区重算。
         for (LCNPGuestState *state in self.states) {

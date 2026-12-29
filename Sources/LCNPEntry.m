@@ -6,6 +6,7 @@
 #import "LCNPDesktop.h"
 #import "LCNPGuest.h"
 #import "LCNPFloatingBall.h"
+#import <dlfcn.h>
 
 static BOOL LCNPEntryInstalled = NO;
 static NSInteger LCNPEntryAttempts = 0;
@@ -72,6 +73,22 @@ static void LCNPEntryAttempt(void) {
 __attribute__((constructor))
 static void LCNPEntryPoint(void) {
     @try {
+        // 本插件同时在 UIAddOns（宿主）与 global（客体触摸监听）：
+        // 宿主进程两份都会被 TweakLoader 加载。类表里登记的是先
+        // 加载那份，后加载这份的类与登记类不在同一镜像时直接跳过，
+        // 免桌面/监控/钩子装两遍。客体只加载 global 那份，类与
+        // 本镜像一致，照常装触摸监听。
+        Dl_info selfInfo;
+        Dl_info classInfo;
+        IMP classIMP = [LCNPDesktopManager
+            methodForSelector:@selector(sharedManager)];
+        if (classIMP != NULL &&
+            dladdr((const void *)LCNPEntryPoint, &selfInfo) &&
+            dladdr((const void *)classIMP, &classInfo) &&
+            selfInfo.dli_fname != NULL && classInfo.dli_fname != NULL &&
+            strcmp(selfInfo.dli_fname, classInfo.dli_fname) != 0) {
+            return;
+        }
         dispatch_async(dispatch_get_main_queue(), ^{
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
                                          (int64_t)(0.5 * NSEC_PER_SEC)),
