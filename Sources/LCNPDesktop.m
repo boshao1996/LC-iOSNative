@@ -9811,6 +9811,8 @@ typedef NS_ENUM(NSInteger, LCNPDesktopMode) {
 }
 
 - (void)installDesktop {
+    // 宿主启动先双目录同步：手动改文件夹后重开 LC 立刻对齐。
+    [LCNPModulesViewController syncModuleMirrorsAtHostStartup];
     dispatch_async(dispatch_get_main_queue(), ^{
         @try {
             self.installRequested = YES;

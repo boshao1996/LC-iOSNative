@@ -189,6 +189,9 @@ typedef NS_ENUM(NSInteger, LCNPDesktopLayoutMode) {
 /// 桌面「模块」伪应用进入时返回桌面（不再回设置）。
 @property (nonatomic, copy, nullable) void (^onBackToDesktop)(void);
 - (void)lcnp_refreshPage;
+/// 宿主启动时双目录同步：手动在文件夹里改/删模块后重开 LC，
+/// 不等打开模块页就先对齐双目录，免客体加载旧副本/已删模块。
++ (void)syncModuleMirrorsAtHostStartup;
 @end
 
 /// 应用设置（对照 LC 原生 LCAppSettingsView 全项）：数据/容器/辅助进程/JIT/

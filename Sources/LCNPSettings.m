@@ -11412,6 +11412,15 @@ static NSString *LCNPModuleIdentityKey(NSString *name) {
 
 @implementation LCNPModulesViewController
 
++ (void)syncModuleMirrorsAtHostStartup {
+    static LCNPModulesViewController *startupSyncController = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        startupSyncController = [[LCNPModulesViewController alloc] init];
+    });
+    [startupSyncController syncModuleMirrorsAsyncWithCompletion:nil];
+}
+
 - (instancetype)init {
     return [super initWithStyle:UITableViewStyleInsetGrouped];
 }
