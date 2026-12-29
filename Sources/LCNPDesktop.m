@@ -9783,6 +9783,7 @@ typedef NS_ENUM(NSInteger, LCNPDesktopMode) {
 /// 单击回首页/设置/逃生回桌面后锁定：轮询即使误判客体仍可见，
 /// 也不能藏掉插件桌面露出 LC 原生列表。插件主动进应用/回原生时解除。
 @property (nonatomic, assign) BOOL homeDesktopPinned;
+@property (nonatomic, assign) NSTimeInterval underGuestSince;
 - (void)startObservingActiveIfNeeded;
 - (void)handleDidBecomeActive;
 - (void)showDesktopFromEscape;
@@ -10333,8 +10334,15 @@ typedef NS_ENUM(NSInteger, LCNPDesktopMode) {
             // 不管当前模式（UnderGuest/AutoHidden 也一样）客体一可见
             // 就清进应用克隆，否则回桌面时白雾还盖在桌面窗口上。
             [self clearLaunchVisuals];
-            if (self.mode == LCNPDesktopModeVisible) {
+            // UnderGuest 只许过渡期短暂露桌面（上滑/恢复动画约0.5秒）；
+            // 超过1秒客体仍可见必是桌面残留半透明盖在客体上
+            // （隐约看见源/应用/模块/设置），强制藏桌面。
+            if (self.mode == LCNPDesktopModeVisible ||
+                (self.mode == LCNPDesktopModeUnderGuest &&
+                 [NSProcessInfo processInfo].systemUptime -
+                     self.underGuestSince > 1.0)) {
                 self.mode = LCNPDesktopModeAutoHiddenByGuest;
+                self.desktopWindow.alpha = 1.0;
                 self.desktopWindow.hidden = YES;
                 [[LCNPGuestManager sharedManager]
                     applyOrientationForVisibleGuest];
@@ -10368,6 +10376,7 @@ typedef NS_ENUM(NSInteger, LCNPDesktopMode) {
     // 之下；绝不压到客体窗口之下，否则恢复动画露 LC 原生列表。
     [self clearLaunchVisuals];
     self.mode = LCNPDesktopModeUnderGuest;
+    self.underGuestSince = [NSProcessInfo processInfo].systemUptime;
     self.desktopWindow.windowLevel = UIWindowLevelNormal + 1.0;
     self.desktopWindow.alpha = 1.0;
     self.desktopWindow.hidden = NO;

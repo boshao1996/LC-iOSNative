@@ -70,8 +70,10 @@ typedef NS_ENUM(NSInteger, LCNPFloatingButtonEdge) {
     }
     // 球/竖列之外的触摸：旁听唤回/重置闲置计时，触摸照常穿透。
     // 只认真实触摸事件，布局/无障碍等无事件 hitTest 不误唤回。
-    if (event != nil && event.type == UIEventTypeTouches &&
-        self.onOutsideTouch != nil) {
+    // 远程客体触摸路由时 hitTest 的 event 常为 nil，只认
+    // UIEventTypeTouches 会永远旁听不到、球唤不回；放宽到
+    // 无事件也登记，唤回侧只在闲置隐藏态动作防误触。
+    if (self.onOutsideTouch != nil) {
         self.onOutsideTouch();
     }
     return nil;
@@ -343,6 +345,7 @@ static IMP LCNPFloatingBallOriginalSendEventIMP = NULL;
         // 窗口不真藏：球 alpha 为 0 看不见，窗口留着在 hitTest
         // 旁听摸任意处唤回（触摸穿透不挡客体），不靠客体进程
         // 加载本插件发通知，也就不必往 global 复制重复插件。
+        self.window.alpha = 1.0;
         self.window.hidden = NO;
         self.ball.accessibilityElementsHidden = YES;
         return;
@@ -417,6 +420,8 @@ static IMP LCNPFloatingBallOriginalSendEventIMP = NULL;
         __strong typeof(weakSelf) strongSelf = weakSelf;
         if (strongSelf == nil) return;
         NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+        if (!strongSelf.idleHidden &&
+            strongSelf.idleStage == LCNPFloatingBallIdleStageNormal) return;
         if (now - strongSelf.lastOutsideTouchNoteTime < 0.3) return;
         strongSelf.lastOutsideTouchNoteTime = now;
         dispatch_async(dispatch_get_main_queue(), ^{
