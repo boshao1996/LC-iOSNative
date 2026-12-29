@@ -12641,42 +12641,10 @@ static NSString *LCNPModuleIdentityKey(NSString *name) {
             [fileManager createDirectoryAtURL:directory
                   withIntermediateDirectories:YES attributes:nil error:NULL];
         }
-        // 新版 LC 宿主插件在 Tweaks/UIAddOns 加载。UIAddOns 里
-        // 已有本插件时，Tweaks 根目录那份是残留：根目录插件会被
-        // 客体加载、手动删了同步又从另一目录恢复。清掉双目录根
-        // 残留，只留 UIAddOns 那份，不再回补根目录。
-        BOOL selfInUIAddOns = NO;
-        for (NSURL *directory in directories) {
-            NSURL *addOns = [directory
-                URLByAppendingPathComponent:@"UIAddOns" isDirectory:YES];
-            for (NSString *entry in [fileManager
-                     contentsOfDirectoryAtPath:addOns.path error:NULL]) {
-                if (LCNPIsSelfModuleName(entry)) selfInUIAddOns = YES;
-            }
-        }
-        if (selfInUIAddOns) {
-            for (NSURL *directory in directories) {
-                for (NSString *entry in [fileManager
-                         contentsOfDirectoryAtPath:directory.path
-                                             error:NULL]) {
-                    if (!LCNPIsSelfModuleName(entry)) continue;
-                    NSURL *residue = [directory
-                        URLByAppendingPathComponent:entry];
-                    BOOL isDirectory = NO;
-                    [fileManager fileExistsAtPath:residue.path
-                                      isDirectory:&isDirectory];
-                    if (!isDirectory &&
-                        ![fileManager removeItemAtURL:residue
-                                                 error:NULL] &&
-                        ![failed containsObject:@"LC-iOSNative.dylib"]) {
-                        [failed addObject:@"LC-iOSNative.dylib"];
-                    }
-                }
-            }
-        } else if (![self dedupeSelfModuleAliasesInDirectories:directories
+        // 先清本插件带版本/不带版本别名，再走普通镜像；否则手动
+        // 改名后另一目录旧名会被当陌生模块认回来，两份都启用。
+        if (![self dedupeSelfModuleAliasesInDirectories:directories
                                           forcedEnabled:nil]) {
-            // 先清本插件带版本/不带版本别名，再走普通镜像；否则手动
-            // 改名后另一目录旧名会被当陌生模块认回来，两份都启用。
             [failed addObject:@"LC-iOSNative.dylib"];
         }
         if (directories.count < 2) return failed;
@@ -13444,18 +13412,7 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
         NSFileManager *fileManager = [NSFileManager defaultManager];
         NSString *baseName = module[@"name"] ?: path.lastPathComponent;
         NSMutableArray<NSString *> *targets = [NSMutableArray array];
-        NSMutableArray<NSURL *> *deleteDirectories =
-            [NSMutableArray arrayWithArray:[self tweakDirectoryURLs]];
-        // UIAddOns 里的同名副本一并删：只删 Tweaks 根那份，
-        // UIAddOns 那份还在、宿主照样加载，像没删掉。
-        if (self.folderComponents.count == 0) {
-            for (NSURL *directory in [self tweakDirectoryURLs]) {
-                [deleteDirectories addObject:[directory
-                    URLByAppendingPathComponent:@"UIAddOns"
-                                    isDirectory:YES]];
-            }
-        }
-        for (NSURL *directory in deleteDirectories) {
+        for (NSURL *directory in [self tweakDirectoryURLs]) {
             if (LCNPIsSelfModuleName(baseName)) {
                 // 本插件带版本/不带版本别名一起删，只删一份另一份
                 // 会被同步认回来。
