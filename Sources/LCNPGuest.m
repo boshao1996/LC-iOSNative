@@ -1680,6 +1680,7 @@ static void LCNPVideoSignalCallback(CFNotificationCenterRef center,
 - (void)setNativeDockCollapsed:(id)dockManager;
 - (void)forceNativeDockCollapsed;
 - (void)hideNativeChromeViewsForViewController:(UIViewController *)viewController;
+- (void)forceMaximizeIfNeededForViewController:(UIViewController *)viewController;
 - (void)noteDecoratedViewControllerCreated:(UIViewController *)viewController;
 - (void)noteNativeGuestDismissalForViewController:(UIViewController *)viewController
                                          minimize:(BOOL)minimize;
@@ -1762,6 +1763,9 @@ static void LCNPVideoSignalCallback(CFNotificationCenterRef center,
     // 强解包 init。view 无 superview 时不碰 shared，只藏视图本身。
     if (self.isViewLoaded && self.view.superview != nil) {
         [manager forceNativeDockCollapsed];
+        // 未最大化先同步补最大化再算约束：不然首帧是原生
+        // 多任务小窗+标题栏，轮询补最大化时才铺满。
+        [manager forceMaximizeIfNeededForViewController:self];
     }
     [manager hideNativeChromeViewsForViewController:self];
     if (LCNPNativeUpdateConstraintsIMP != NULL) {
@@ -2326,7 +2330,15 @@ static void LCNPKeepAliveScheduleRetries(void) {
 #pragma mark 多任务客体发现与轮询
 
 - (Class)decoratedViewControllerClass {
-    return NSClassFromString(@"DecoratedAppSceneViewController");
+    Class cls = NSClassFromString(@"DecoratedAppSceneViewController");
+    if (cls == Nil) {
+        // 新版 LC 类在 LiveContainerSwiftUI 模块下，裸名取不到时
+        // 钩子全装不上，打开应用第一时间先露原生多任务窗口，
+        // 等轮询兜底才藏。带模块前缀再取一次。
+        cls = NSClassFromString(
+            @"LiveContainerSwiftUI.DecoratedAppSceneViewController");
+    }
+    return cls;
 }
 
 
@@ -2407,12 +2419,10 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
 - (void)hideNativeChromeViewsForViewController:(UIViewController *)viewController {
     @try {
         if (viewController == nil || !viewController.isViewLoaded) return;
-        id maximizedValue =
-            LCNPValueForKeySafe(viewController, @"isMaximized");
-        BOOL isMaximized =
-            [maximizedValue isKindOfClass:[NSNumber class]] &&
-            [maximizedValue boolValue];
-        if (!isMaximized) return;
+        // 不看 isMaximized：客体创建首帧常还没最大化，此前直接
+        // 返回，标题栏/缩放手柄先露出来（打开应用第一时间先
+        // 加载原生多任务窗口），等最大化+轮询才消失。首帧就藏，
+        // 最大化由 forceMaximizeIfNeeded 同步补上。
         id navigationBarObject =
             LCNPValueForKeySafe(viewController, @"navigationBar");
         if ([navigationBarObject isKindOfClass:[UIView class]]) {
@@ -2432,6 +2442,43 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
     }
 }
 
+/// 客体首帧补最大化：新版 LC 不再按默认最大化创建时，打开
+/// 应用第一时间先是原生多任务小窗，等轮询补最大化才铺满。
+/// 创建/updateVerticalConstraints 钩子内同步补，首帧即全屏。
+/// maximizeWindow 是开关式切换：只在 isMaximized 明确为 NO、
+/// view 已进窗口且尺寸非空时调，每客体只补一次（与轮询共用
+/// maximizeAttempted，防两边重复调横跳）。
+- (void)forceMaximizeIfNeededForViewController:(UIViewController *)viewController {
+    @try {
+        if (viewController == nil || !viewController.isViewLoaded) return;
+        id maximizedValue =
+            LCNPValueForKeySafe(viewController, @"isMaximized");
+        if (![maximizedValue isKindOfClass:[NSNumber class]] ||
+            [maximizedValue boolValue]) {
+            return;
+        }
+        UIView *guestView = viewController.view;
+        if (guestView.window == nil ||
+            CGRectGetWidth(guestView.window.bounds) <= 0 ||
+            CGRectGetHeight(guestView.window.bounds) <= 0) {
+            return;
+        }
+        LCNPGuestState *state = nil;
+        for (LCNPGuestState *candidate in self.states) {
+            if (candidate.guestViewController == viewController) {
+                state = candidate;
+                break;
+            }
+        }
+        if (state != nil) {
+            if (state.maximizeAttempted) return;
+            state.maximizeAttempted = YES;
+        }
+        LCNPCallVoidInstanceMethod(viewController, @"maximizeWindow");
+    } @catch (NSException *exception) {
+    }
+}
+
 - (void)noteDecoratedViewControllerCreated:(UIViewController *)viewController {
     @try {
         if (viewController == nil) return;
@@ -2440,6 +2487,8 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
         // 提前登记客体状态：addRunningApp 异步 showDock 被拦时轮询
         // 兜底已有客体可依，不等下一轮轮询发现。
         [self installStateForViewController:viewController];
+        [self forceMaximizeIfNeededForViewController:viewController];
+        [self hideNativeChromeViewsForViewController:viewController];
         // setupDecoratedView 里那次 updateVerticalConstraints 是在
         // 未折叠状态下算的（标题栏 44 高）；现已置折叠，同步无动画
         // 重算，首帧标题栏高度与安全区即归位。钩子内不递归。

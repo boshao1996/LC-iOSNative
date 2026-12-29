@@ -8927,6 +8927,10 @@ didFinishPicking:(NSArray<PHPickerResult *> *)results {
     // 插件主动进应用：先解除回首页桌面锁定并清最小化标记，
     // 轮询随后按真实前台客体藏桌面。
     [[LCNPDesktopManager sharedManager] prepareForGuestLaunch:app];
+    // 保活恢复/已运行带回也先抑制原生装饰并装钩子：此前只有
+    // 冷启动 ensureDefaultMultitaskLaunchForApp 里做，恢复路径
+    // 第一时间先露原生多任务窗口，轮询才藏。
+    [[LCNPGuestManager sharedManager] suppressNativeMultitaskChrome];
     // 已在前台的原客体直接带回，不重复 launch；已最小化保活的原客体
     // 恢复原客体（直接进不播展开动画），不走 launch URL、不重启。
     if ([[LCNPGuestManager sharedManager]

@@ -132,7 +132,7 @@ static IMP LCNPFloatingBallOriginalSendEventIMP = NULL;
 
 #pragma mark - 管理器
 
-@interface LCNPFloatingBallManager ()
+@interface LCNPFloatingBallManager () <UIGestureRecognizerDelegate>
 @property (nonatomic, strong) LCNPFloatingWindow *window;
 @property (nonatomic, strong) LCNPSceneRootViewController *rootViewController;
 @property (nonatomic, strong) LCNPBallView *ball;
@@ -191,6 +191,7 @@ static IMP LCNPFloatingBallOriginalSendEventIMP = NULL;
 - (void)startRedDotBlinkIfNeeded;
 - (BOOL)ensureWindow;
 - (void)installScreenTouchHook;
+- (void)installWakeGestureOnHostWindows;
 - (void)layoutBallAnimated:(BOOL)animated;
 - (void)hideForIdle;
 - (void)performLongPress;
@@ -311,6 +312,7 @@ static IMP LCNPFloatingBallOriginalSendEventIMP = NULL;
         return;
     }
     [self installScreenTouchHook];
+    [self installWakeGestureOnHostWindows];
     if (![LCNPSettings floatingBallIdleHideEnabled]) {
         // 闲置总开关关：任何路径（改设置/客体轮询/经典客体进程读到新值）
         // 都立即退出贴边露半/完全隐藏，计时停，不再排。
@@ -424,14 +426,20 @@ static void LCNPInstallScreenTouchHook(BOOL observeGuestTouch) {
                 method_setImplementation(
                     original, method_getImplementation(hooked));
         }
-        if (observeGuestTouch) {
+    });
+    // 跨进程观察独立注册：此前与钩子共用一个 dispatch_once，
+    // 首次调用 observeGuestTouch=NO 时观察者永远装不上，
+    // 客体摸屏通知发了宿主也收不到，隐藏后摸任意处不唤回。
+    if (observeGuestTouch) {
+        static dispatch_once_t observerOnceToken;
+        dispatch_once(&observerOnceToken, ^{
             CFNotificationCenterAddObserver(
                 CFNotificationCenterGetDarwinNotifyCenter(), NULL,
                 LCNPFloatingBallGuestTouchCallback,
                 (__bridge CFStringRef)LCNPFloatingBallGuestTouchNotification,
                 NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
-        }
-    });
+        });
+    }
 }
 
 + (void)installLiveProcessTouchListener {
@@ -442,6 +450,43 @@ static void LCNPInstallScreenTouchHook(BOOL observeGuestTouch) {
 
 - (void)installScreenTouchHook {
     LCNPInstallScreenTouchHook(!self.classicMode);
+}
+
+/// 原设置「闲置隐藏后摸屏幕恢复」：新版宿主插件只在 UIAddOns，
+/// 客体进程可能不加载本插件，跨进程摸屏通知发不回来。宿主侧
+/// 在原生/桌面窗口上旁听触摸开始（不拦截、不取消客体触摸），
+/// 摸任意处走原 noteScreenTouchBegan 唤回，不新增设置/触发区。
+- (void)installWakeGestureOnHostWindows {
+    UIWindowScene *scene = self.window.windowScene;
+    if (scene == nil) return;
+    static const void *kWakeGestureKey = &kWakeGestureKey;
+    for (UIWindow *window in scene.windows) {
+        if (window == self.window) continue;
+        if (objc_getAssociatedObject(window, kWakeGestureKey) != nil) continue;
+        UILongPressGestureRecognizer *recognizer =
+            [[UILongPressGestureRecognizer alloc]
+                initWithTarget:self action:@selector(wakeGestureBegan:)];
+        recognizer.minimumPressDuration = 0;
+        recognizer.cancelsTouchesInView = NO;
+        recognizer.delaysTouchesBegan = NO;
+        recognizer.delaysTouchesEnded = NO;
+        recognizer.delegate = self;
+        [window addGestureRecognizer:recognizer];
+        objc_setAssociatedObject(window, kWakeGestureKey, recognizer,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
+
+- (void)wakeGestureBegan:(UIGestureRecognizer *)recognizer {
+    if (recognizer.state == UIGestureRecognizerStateBegan) {
+        [self noteScreenTouchBegan];
+    }
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+    shouldRecognizeSimultaneouslyWithGestureRecognizer:
+        (UIGestureRecognizer *)otherGestureRecognizer {
+    return YES;
 }
 
 - (void)cancelIdleTimers {
@@ -460,6 +505,7 @@ static void LCNPInstallScreenTouchHook(BOOL observeGuestTouch) {
         self.enabledCached = [LCNPSettings floatingBallEnabled];
     }
     if (!self.enabledCached) return;
+    if (!self.classicMode) [self installScreenTouchHook];
     if (self.idleHidden || self.idleStage != LCNPFloatingBallIdleStageNormal) {
         [self wakeFromIdleHidden];
     } else if (!self.dockExpanded) {
