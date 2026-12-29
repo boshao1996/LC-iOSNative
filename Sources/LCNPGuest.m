@@ -1782,11 +1782,41 @@ static void LCNPVideoSignalCallback(CFNotificationCenterRef center,
                 dataUUID:(id)dataUUID
                   rootVC:(id)rootVC {
     id result = self;
+    // 官方新版 init 内先把客体挂到 SwiftUI hosting（LCTabView）下，
+    // 再按传入 rootVC addChild。桌面窗口是 key window 时宿主传进来
+    // 的 rootVC 是插件桌面 VC，二次挂载触发 UIKit parent 冲突崩溃
+    // （child should have parent hosting but requested desktop）。
+    // rootVC 是插件自己的 VC 时换回原生主窗口 root，让客体只挂一处；
+    // 桌面靠既有客体可见轮询隐藏，不依赖客体挂在桌面下。
+    id effectiveRootVC = rootVC;
+    @try {
+        if ([rootVC isKindOfClass:[UIViewController class]] &&
+            [NSStringFromClass([rootVC class]) hasPrefix:@"LCNP"]) {
+            UIViewController *nativeRoot = nil;
+            for (UIWindow *window in [LCNPEnv allWindows]) {
+                UIViewController *candidate = window.rootViewController;
+                if (candidate == nil || window.hidden ||
+                    window.windowLevel != UIWindowLevelNormal ||
+                    [NSStringFromClass([candidate class])
+                        hasPrefix:@"LCNP"]) {
+                    continue;
+                }
+                nativeRoot = candidate;
+                if ([NSStringFromClass([candidate class])
+                        containsString:@"UIHostingController"]) {
+                    break;
+                }
+            }
+            if (nativeRoot != nil) effectiveRootVC = nativeRoot;
+        }
+    } @catch (NSException *exception) {
+        effectiveRootVC = rootVC;
+    }
     if (LCNPNativeDecoratedInitIMP != NULL) {
         result = LCNPNativeDecoratedInitIMP(
             self,
             NSSelectorFromString(@"initWindowName:bundleId:dataUUID:rootVC:"),
-            windowName, bundleId, dataUUID, rootVC);
+            windowName, bundleId, dataUUID, effectiveRootVC);
     }
     // 还在 init 调用栈内、未回 runloop 渲染：同步置折叠并藏标题栏/
     // 缩放手柄、重算约束，首帧就不露原生窗口栏。addRunningApp 异步
