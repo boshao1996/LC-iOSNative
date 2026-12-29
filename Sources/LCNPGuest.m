@@ -17,6 +17,7 @@
 // 改名说清只是刷新；头文件同步前用分类声明兼容）。
 @interface LCNPFloatingBallManager (LCNPVisibilityRefresh)
 - (void)refreshFloatingBallVisibility;
+- (void)installWakeGestureOnView:(UIView *)view;
 @end
 
 // 全局玻璃/圆角/进应用动画样式：统一实现下沉
@@ -1681,6 +1682,8 @@ static void LCNPVideoSignalCallback(CFNotificationCenterRef center,
 - (void)forceNativeDockCollapsed;
 - (void)hideNativeChromeViewsForViewController:(UIViewController *)viewController;
 - (void)forceMaximizeIfNeededForViewController:(UIViewController *)viewController;
+- (void)stretchGuestViewToFullScreen:(UIViewController *)viewController;
+- (void)startFastChromeSuppressionForViewController:(UIViewController *)viewController;
 - (void)noteDecoratedViewControllerCreated:(UIViewController *)viewController;
 - (void)noteNativeGuestDismissalForViewController:(UIViewController *)viewController
                                          minimize:(BOOL)minimize;
@@ -2437,7 +2440,18 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
             resizeHandle.hidden = YES;
             resizeHandle.alpha = 0.0;
         }
+        // KVC 取不到时按类扫描：标题栏是 stack arranged 子视图，
+        // 缩放手柄是普通子视图，藏掉后 stack 自动收起高度。
+        for (UIView *subview in [viewController.view.subviews copy]) {
+            NSString *name = NSStringFromClass([subview class]);
+            if ([subview isKindOfClass:[UINavigationBar class]] ||
+                [name containsString:@"ResizeHandle"]) {
+                subview.hidden = YES;
+                subview.alpha = 0.0;
+            }
+        }
         viewController.view.layer.borderWidth = 0.0;
+        viewController.view.layer.cornerRadius = 0.0;
     } @catch (NSException *exception) {
     }
 }
@@ -2479,6 +2493,93 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
     }
 }
 
+/// 首帧直接铺满：官方 init 按 320x480 小窗建 frame，
+/// maximizeWindow 要等 view 进窗口才能调，21570e6 靠
+/// 2 秒轮询才补上，原生小窗露满两秒。创建钩子内
+/// 同步把 frame 拉到父视图/窗口全屏，首帧即全屏；
+/// isMaximized 与安全区仍由官方 maximizeWindow 随后补。
+- (void)stretchGuestViewToFullScreen:(UIViewController *)viewController {
+    @try {
+        if (viewController == nil || !viewController.isViewLoaded) return;
+        UIView *guestView = viewController.view;
+        CGRect target = CGRectZero;
+        if (guestView.window != nil) {
+            target = UIEdgeInsetsInsetRect(guestView.window.bounds,
+                                           guestView.window.safeAreaInsets);
+            if (guestView.superview != nil &&
+                guestView.superview != guestView.window) {
+                target = [guestView.superview convertRect:target
+                                                 fromView:guestView.window];
+            }
+        } else if (guestView.superview != nil &&
+                   CGRectGetWidth(guestView.superview.bounds) > 0 &&
+                   CGRectGetHeight(guestView.superview.bounds) > 0) {
+            target = guestView.superview.bounds;
+        }
+        if (CGRectGetWidth(target) <= 0 ||
+            CGRectGetHeight(target) <= 0) {
+            return;
+        }
+        if (!CGRectEqualToRect(guestView.frame, target)) {
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            guestView.frame = target;
+            [CATransaction commit];
+        }
+    } @catch (NSException *exception) {
+    }
+}
+
+/// 快速重试抑制：创建后 3 秒内每 50ms 补最大化/藏标题栏/
+/// 置坞折叠，直到最大化且标题栏已藏。不等 2 秒轮询，
+/// 原生窗口不再露两秒。每客体一条链，关联对象防重复。
+- (void)startFastChromeSuppressionForViewController:(UIViewController *)viewController {
+    if (viewController == nil) return;
+    static const void *kFastSuppressKey = &kFastSuppressKey;
+    if (objc_getAssociatedObject(viewController, kFastSuppressKey) != nil) {
+        return;
+    }
+    objc_setAssociatedObject(viewController, kFastSuppressKey, @YES,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    __weak typeof(self) weakSelf = self;
+    __weak UIViewController *weakVC = viewController;
+    __block NSInteger remaining = 60;
+    __block void (^tick)(void) = nil;
+    void (^step)(void) = ^{
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        UIViewController *vc = weakVC;
+        if (strongSelf == nil || vc == nil || !vc.isViewLoaded) {
+            tick = nil;
+            return;
+        }
+        [strongSelf forceNativeDockCollapsed];
+        [strongSelf stretchGuestViewToFullScreen:vc];
+        [strongSelf forceMaximizeIfNeededForViewController:vc];
+        [strongSelf hideNativeChromeViewsForViewController:vc];
+        [[LCNPFloatingBallManager sharedManager]
+            installWakeGestureOnView:vc.view];
+        id maximized = LCNPValueForKeySafe(vc, @"isMaximized");
+        BOOL isMaximized = [maximized isKindOfClass:[NSNumber class]] &&
+                           [maximized boolValue];
+        id nav = LCNPValueForKeySafe(vc, @"navigationBar");
+        BOOL navHidden = ![nav isKindOfClass:[UIView class]] ||
+                         ((UIView *)nav).hidden ||
+                         ((UIView *)nav).alpha <= 0.01;
+        remaining -= 1;
+        if ((isMaximized && navHidden) || remaining <= 0) {
+            objc_setAssociatedObject(vc, kFastSuppressKey, nil,
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            tick = nil;
+            return;
+        }
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                     (int64_t)(0.05 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), tick);
+    };
+    tick = step;
+    dispatch_async(dispatch_get_main_queue(), tick);
+}
+
 - (void)noteDecoratedViewControllerCreated:(UIViewController *)viewController {
     @try {
         if (viewController == nil) return;
@@ -2487,7 +2588,20 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
         // 提前登记客体状态：addRunningApp 异步 showDock 被拦时轮询
         // 兜底已有客体可依，不等下一轮轮询发现。
         [self installStateForViewController:viewController];
+        [self stretchGuestViewToFullScreen:viewController];
         [self forceMaximizeIfNeededForViewController:viewController];
+        // 客体视图本身旁听触摸唤回悬浮球：客体触摸不经宿主
+        // 窗口手势/UIApplication sendEvent 时，挂在客体视图
+        // 与父视图链上才收得到（不拦截客体触摸）。
+        [[LCNPFloatingBallManager sharedManager]
+            installWakeGestureOnView:viewController.view];
+        UIView *ancestor = viewController.view.superview;
+        while (ancestor != nil) {
+            [[LCNPFloatingBallManager sharedManager]
+                installWakeGestureOnView:ancestor];
+            ancestor = ancestor.superview;
+        }
+        [self startFastChromeSuppressionForViewController:viewController];
         [self hideNativeChromeViewsForViewController:viewController];
         // setupDecoratedView 里那次 updateVerticalConstraints 是在
         // 未折叠状态下算的（标题栏 44 高）；现已置折叠，同步无动画
@@ -2700,7 +2814,11 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
             BOOL isMaximized =
                 [maximizedValue isKindOfClass:[NSNumber class]] &&
                 [maximizedValue boolValue];
+            [[LCNPFloatingBallManager sharedManager]
+                installWakeGestureOnView:viewController.view];
             if (!isMaximized) {
+                [self stretchGuestViewToFullScreen:viewController];
+                [self startFastChromeSuppressionForViewController:viewController];
                 // maximizeWindow 是开关式切换且内部按 window 尺寸算 frame：
                 // 无窗口/空尺寸时调会算出 inf/nan frame；每轮重复调会
                 // 最大化/还原反复横跳。每客体只补一次，窗口就绪才调。

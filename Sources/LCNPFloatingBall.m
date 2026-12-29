@@ -192,6 +192,7 @@ static IMP LCNPFloatingBallOriginalSendEventIMP = NULL;
 - (BOOL)ensureWindow;
 - (void)installScreenTouchHook;
 - (void)installWakeGestureOnHostWindows;
+- (void)installWakeGestureOnView:(UIView *)view;
 - (void)layoutBallAnimated:(BOOL)animated;
 - (void)hideForIdle;
 - (void)performLongPress;
@@ -456,24 +457,39 @@ static void LCNPInstallScreenTouchHook(BOOL observeGuestTouch) {
 /// 客体进程可能不加载本插件，跨进程摸屏通知发不回来。宿主侧
 /// 在原生/桌面窗口上旁听触摸开始（不拦截、不取消客体触摸），
 /// 摸任意处走原 noteScreenTouchBegan 唤回，不新增设置/触发区。
-- (void)installWakeGestureOnHostWindows {
-    UIWindowScene *scene = self.window.windowScene;
-    if (scene == nil) return;
+- (void)installWakeGestureOnView:(UIView *)view {
+    if (view == nil || view == self.window) return;
     static const void *kWakeGestureKey = &kWakeGestureKey;
-    for (UIWindow *window in scene.windows) {
-        if (window == self.window) continue;
-        if (objc_getAssociatedObject(window, kWakeGestureKey) != nil) continue;
-        UILongPressGestureRecognizer *recognizer =
-            [[UILongPressGestureRecognizer alloc]
-                initWithTarget:self action:@selector(wakeGestureBegan:)];
-        recognizer.minimumPressDuration = 0;
-        recognizer.cancelsTouchesInView = NO;
-        recognizer.delaysTouchesBegan = NO;
-        recognizer.delaysTouchesEnded = NO;
-        recognizer.delegate = self;
-        [window addGestureRecognizer:recognizer];
-        objc_setAssociatedObject(window, kWakeGestureKey, recognizer,
-                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (objc_getAssociatedObject(view, kWakeGestureKey) != nil) return;
+    UILongPressGestureRecognizer *recognizer =
+        [[UILongPressGestureRecognizer alloc]
+            initWithTarget:self action:@selector(wakeGestureBegan:)];
+    recognizer.minimumPressDuration = 0;
+    recognizer.allowableMovement = CGFLOAT_MAX;
+    recognizer.cancelsTouchesInView = NO;
+    recognizer.delaysTouchesBegan = NO;
+    recognizer.delaysTouchesEnded = NO;
+    recognizer.delegate = self;
+    [view addGestureRecognizer:recognizer];
+    objc_setAssociatedObject(view, kWakeGestureKey, recognizer,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+- (void)installWakeGestureOnHostWindows {
+    // 全部已连接场景的窗口都装：客体可能挂在与球不同的
+    // 场景/窗口（新版虚拟窗口 hosting），只装球所在场景
+    // 时应用内摸屏唤不回球（21570e6 真机仍不出来）。
+    for (UIScene *scene in
+         [UIApplication sharedApplication].connectedScenes) {
+        if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+        for (UIWindow *window in ((UIWindowScene *)scene).windows) {
+            [self installWakeGestureOnView:window];
+        }
+    }
+    if (self.window.windowScene != nil) {
+        for (UIWindow *window in self.window.windowScene.windows) {
+            [self installWakeGestureOnView:window];
+        }
     }
 }
 
@@ -486,6 +502,11 @@ static void LCNPInstallScreenTouchHook(BOOL observeGuestTouch) {
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
     shouldRecognizeSimultaneouslyWithGestureRecognizer:
         (UIGestureRecognizer *)otherGestureRecognizer {
+    return YES;
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+    shouldReceiveTouch:(UITouch *)touch {
     return YES;
 }
 
