@@ -385,10 +385,16 @@ static IMP LCNPFloatingBallOriginalSendEventIMP = NULL;
     LCNPApplyAppearanceModeToWindow(window);
     window.frame = scene.coordinateSpace.bounds;
     window.windowLevel = UIWindowLevelStatusBar + 2.0;
-    window.backgroundColor = [UIColor clearColor];
+    // 全屏保留 1% 微透明底：闲置隐藏球 alpha 为 0 时，若窗口
+    // 整面全透明，窗口服务器会整窗跳过、触摸直达客体进程，
+    // 本窗口 hitTest 根本不被调用，摸任意处唤不回（真机
+    // f3dd6e6 仍不出来）。别的悬浮插件闲置只淡化不全透明，
+    // 靠这层微透明让触摸先经本窗口 hitTest 旁听、再返回 nil
+    // 穿透客体。1% 黑肉眼不可见，不生成 global 重复插件。
+    window.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.01];
     LCNPSceneRootViewController *root =
         [[LCNPSceneRootViewController alloc] init];
-    root.view.backgroundColor = [UIColor clearColor];
+    root.view.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.01];
     root.view.userInteractionEnabled = YES;
     __weak typeof(self) weakSelf = self;
     root.onSizeChange = ^(CGSize size) {
