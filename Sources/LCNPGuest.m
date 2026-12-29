@@ -1815,6 +1815,12 @@ static void LCNPVideoSignalCallback(CFNotificationCenterRef center,
                 // key，客体挂原生层会被桌面盖住、场景不进前台，
                 // 进程随即被终止（App 已被终止）。init 前先把 key
                 // 还给原生窗，客体场景按前台创建。
+                // 桌面窗（Normal+1）还盖在原生窗上时客体场景
+                // 不算前台，扩展随即被系统中断终止。init 前同步
+                // 藏桌面并把 key 交原生窗，客体按前台创建；启动
+                // 失败轮询见不到客体会把桌面恢复回来。
+                [[LCNPDesktopManager sharedManager]
+                    guestReturnedToForeground];
                 [nativeWindow makeKeyWindow];
             }
         }

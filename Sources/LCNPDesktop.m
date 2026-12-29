@@ -10321,6 +10321,7 @@ typedef NS_ENUM(NSInteger, LCNPDesktopMode) {
                     self.mode = LCNPDesktopModeAutoHiddenByGuest;
                     self.desktopWindow.alpha = 1.0;
                     self.desktopWindow.hidden = YES;
+                    [self activateNativeWindow];
                     [[LCNPGuestManager sharedManager]
                         applyOrientationForVisibleGuest];
                 }]) {
@@ -10332,6 +10333,7 @@ typedef NS_ENUM(NSInteger, LCNPDesktopMode) {
             if (self.mode == LCNPDesktopModeVisible) {
                 self.mode = LCNPDesktopModeAutoHiddenByGuest;
                 self.desktopWindow.hidden = YES;
+                [self activateNativeWindow];
                 [[LCNPGuestManager sharedManager]
                     applyOrientationForVisibleGuest];
             }
@@ -10412,6 +10414,9 @@ typedef NS_ENUM(NSInteger, LCNPDesktopMode) {
     self.mode = LCNPDesktopModeAutoHiddenByGuest;
     [self.desktopViewController resetLaunchVisualsAnimated:NO];
     self.desktopWindow.hidden = YES;
+    // 藏桌面必须交 key：隐藏的桌面仍是 key 时原生窗/客体场景
+    // 不进前台，客体扩展被中断终止（App 已被终止）。
+    [self activateNativeWindow];
 }
 
 - (void)hideDesktopToNativeInterface {
