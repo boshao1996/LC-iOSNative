@@ -12845,9 +12845,34 @@ static NSString *LCNPModuleIdentityKey(NSString *name) {
             }
         }
     }
+    // 原生为准：应用组独有、原生没有的是已删残留，清理不补回
+    // （此前取并集补回，模块删了重开 LC 又有了）。同边启停两份
+    // 合并（同父目录）时仍取并集，不误删内容。
+    BOOL sameParent = [[nativeURL URLByDeletingLastPathComponent].path
+        isEqualToString:
+            [sharedURL URLByDeletingLastPathComponent].path];
+    for (NSString *base in sameParent ? @[] : sharedByBase) {
+        if (nativeByBase[base] != nil ||
+            LCNPIsSelfModuleName(base)) continue;
+        NSURL *residue = [sharedURL
+            URLByAppendingPathComponent:sharedByBase[base]];
+        if ([fileManager fileExistsAtPath:residue.path] &&
+            ![fileManager removeItemAtURL:residue error:NULL]) {
+            ok = NO;
+        }
+        // 同名另一启停残留一并清。
+        NSString *otherName = [sharedByBase[base]
+            hasSuffix:@".disabled"] ? base
+            : [base stringByAppendingString:@".disabled"];
+        NSURL *other = [sharedURL
+            URLByAppendingPathComponent:otherName];
+        if ([fileManager fileExistsAtPath:other.path]) {
+            [fileManager removeItemAtURL:other error:NULL];
+        }
+    }
     NSMutableSet<NSString *> *bases =
         [NSMutableSet setWithArray:nativeByBase.allKeys];
-    [bases addObjectsFromArray:sharedByBase.allKeys];
+    if (sameParent) [bases addObjectsFromArray:sharedByBase.allKeys];
     for (NSString *base in bases) {
         NSString *nativeName = nativeByBase[base];
         NSString *sharedName = sharedByBase[base];
@@ -12960,6 +12985,8 @@ static NSString *LCNPModuleIdentityKey(NSString *name) {
                                    failed:(NSMutableArray<NSString *> *)failed {
     NSFileManager *fileManager = [NSFileManager defaultManager];
     NSMutableSet<NSString *> *bases = [NSMutableSet set];
+    NSMutableSet<NSString *> *sharedOnlyBases = [NSMutableSet set];
+    NSUInteger directoryIndex = 0;
     for (NSURL *directory in @[nativeDirectory, sharedDirectory]) {
         NSArray<NSURL *> *entries = [fileManager
             contentsOfDirectoryAtURL:directory
@@ -12975,11 +13002,34 @@ static NSString *LCNPModuleIdentityKey(NSString *name) {
             NSString *base = LCNPModuleBaseName(name);
             if ([isDirectory boolValue] &&
                 ![base.lowercaseString hasSuffix:@".framework"]) {
-                [bases addObject:base];
+                if (directoryIndex == 0) {
+                    [bases addObject:base];
+                } else {
+                    [sharedOnlyBases addObject:base];
+                }
+            }
+        }
+        directoryIndex += 1;
+    }
+    BOOL ok = YES;
+    // 应用组独有文件夹是原生已删残留：清理不补回（此前取并集
+    // 补回，文件夹/模块删了重开又有了）。UIAddOns 等原生有
+    // 的文件夹不受影响。
+    [sharedOnlyBases minusSet:bases];
+    for (NSString *base in sharedOnlyBases) {
+        for (NSString *candidate in @[base,
+                [base stringByAppendingString:@".disabled"]]) {
+            NSURL *residue = [sharedDirectory
+                URLByAppendingPathComponent:candidate];
+            if ([fileManager fileExistsAtPath:residue.path] &&
+                ![fileManager removeItemAtURL:residue error:NULL]) {
+                ok = NO;
+                if (![failed containsObject:base]) {
+                    [failed addObject:base];
+                }
             }
         }
     }
-    BOOL ok = YES;
     for (NSString *base in bases) {
         // 复用内容对齐的单项口径：把两根目录当父目录对齐这个
         // 文件夹本身（状态/缺失/内容），其余顶层文件不碰——
@@ -13399,6 +13449,9 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
             return NO;
         }
         [self reloadModules];
+        // 删完立刻同步清理另一边残留，防异步同步把已删模块
+        // 又补回来、重开 LC 复活。
+        [self syncModuleMirrorsAsyncWithCompletion:nil];
         return YES;
     } @catch (NSException *exception) {
         [self reloadModules];

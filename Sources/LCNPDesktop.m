@@ -9819,7 +9819,8 @@ typedef NS_ENUM(NSInteger, LCNPDesktopMode) {
                 if ([self consumePendingHomeDesktopIfNeeded]) {
                     return;
                 }
-                if (self.mode == LCNPDesktopModeVisible) {
+                if (self.mode == LCNPDesktopModeVisible &&
+                    !self.desktopViewController.launching) {
                     [self clearLaunchVisuals];
                     [self.desktopWindow makeKeyAndVisible];
                 }
@@ -9911,6 +9912,14 @@ typedef NS_ENUM(NSInteger, LCNPDesktopMode) {
         @try {
             [self.desktopViewController prepareForForegroundReturn];
         } @catch (NSException *exception) {
+        }
+        // 启动应用途中 openURL 回前台也会触发这里：此时绝不能
+        // 把桌面抢成 key，否则宿主按 keyWindow.rootVC=桌面创建
+        // 客体，parent 冲突崩溃/客体被终止。key 留给原生窗。
+        if (self.desktopViewController.launching) {
+            [self activateNativeWindow];
+            [self refreshApps];
+            return;
         }
         // 前台恢复必回桌面：原版窗口可能在后台期间被顶成 key/盖住桌面。
         if (![[LCNPGuestManager sharedManager] hasVisibleGuestWindow]) {

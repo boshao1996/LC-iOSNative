@@ -1793,6 +1793,7 @@ static void LCNPVideoSignalCallback(CFNotificationCenterRef center,
         if ([rootVC isKindOfClass:[UIViewController class]] &&
             [NSStringFromClass([rootVC class]) hasPrefix:@"LCNP"]) {
             UIViewController *nativeRoot = nil;
+            UIWindow *nativeWindow = nil;
             for (UIWindow *window in [LCNPEnv allWindows]) {
                 UIViewController *candidate = window.rootViewController;
                 if (candidate == nil || window.hidden ||
@@ -1802,12 +1803,20 @@ static void LCNPVideoSignalCallback(CFNotificationCenterRef center,
                     continue;
                 }
                 nativeRoot = candidate;
+                nativeWindow = window;
                 if ([NSStringFromClass([candidate class])
                         containsString:@"UIHostingController"]) {
                     break;
                 }
             }
-            if (nativeRoot != nil) effectiveRootVC = nativeRoot;
+            if (nativeRoot != nil) {
+                effectiveRootVC = nativeRoot;
+                // 只换 rootVC 还不够：桌面窗层级在原生窗之上且是
+                // key，客体挂原生层会被桌面盖住、场景不进前台，
+                // 进程随即被终止（App 已被终止）。init 前先把 key
+                // 还给原生窗，客体场景按前台创建。
+                [nativeWindow makeKeyWindow];
+            }
         }
     } @catch (NSException *exception) {
         effectiveRootVC = rootVC;
@@ -1824,6 +1833,11 @@ static void LCNPVideoSignalCallback(CFNotificationCenterRef center,
     if ([result isKindOfClass:[UIViewController class]]) {
         [[LCNPGuestManager sharedManager]
             noteDecoratedViewControllerCreated:(UIViewController *)result];
+        // 客体已创建立刻轮询交接：等展开动画走完藏桌面，不等
+        // 2 秒轮询，免桌面长时间盖着客体场景。
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [[LCNPGuestManager sharedManager] pollNow];
+        });
     }
     return result;
 }
