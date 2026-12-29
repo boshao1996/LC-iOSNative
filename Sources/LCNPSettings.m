@@ -11398,7 +11398,7 @@ static NSString *LCNPModuleIdentityKey(NSString *name) {
     (void (^)(NSArray<NSString *> *syncFailed))completion;
 - (void)startModuleSyncWithCompletions:(NSArray *)completions;
 - (NSArray<NSString *> *)performSyncModuleMirrors;
-- (void)ensureSelfPluginInGlobalFolders:(NSArray<NSURL *> *)directories;
+- (void)removeSelfPluginFromGlobalFolders:(NSArray<NSURL *> *)directories;
 - (BOOL)alignModuleFolderContentsNativeURL:(NSURL *)nativeURL
                                 sharedURL:(NSURL *)sharedURL;
 - (BOOL)syncModuleFoldersNativeDirectory:(NSURL *)nativeDirectory
@@ -12632,72 +12632,53 @@ static NSString *LCNPModuleIdentityKey(NSString *name) {
 /// 应用组旧版一并换掉。返回同步失败的模块名，调用方上报。
 /// 只在 LCNPModuleSyncQueue 上跑（哈希/复制耗时），不要主线程直调，
 /// 入口走 syncModuleMirrorsAsyncWithCompletion:。
-/// 本插件同步一份到 global：新版 LC 宿主插件只从 UIAddOns
-/// 加载，客体进程只加载 global + 该应用文件夹。悬浮球闲置
-/// 隐藏后摸任意处唤回靠客体进程里的触摸监听发跨进程通知，
-/// 本插件不在 global 时客体里根本没加载，摸屏唤不回（宿主
-/// 手势/事件入口收不到远程场景触摸）。把已签名那份原样复制
-/// 到双目录 global（签名随字节保留），宿主两份都加载时入口
-/// 按镜像防重复安装。源取双目录根/UIAddOns/global 里最新
-/// 的本插件启用副本；内容一致不重拷。
-- (void)ensureSelfPluginInGlobalFolders:(NSArray<NSURL *> *)directories {
+/// 不再往 global 复制本插件：悬浮球闲置隐藏摸任意处唤回已改
+/// 宿主全屏悬浮窗口 hitTest 旁听（触摸穿透客体），不需要客体
+/// 进程加载本插件发通知。大哥不要新建文件夹重复插件，旧版
+/// 同步进双目录 global 的本插件副本在这里清掉，global 空了
+/// 一并删文件夹；其他 global 插件不动。根/UIAddOns 没有本
+/// 插件时不删 global 那份，免把唯一一份清掉插件消失。
+- (void)removeSelfPluginFromGlobalFolders:(NSArray<NSURL *> *)directories {
     @try {
         if (directories.count == 0) return;
         NSFileManager *fileManager = [NSFileManager defaultManager];
-        NSURL *source = nil;
-        NSDate *sourceDate = nil;
-        NSString *sourceName = nil;
+        BOOL hasHostCopy = NO;
         for (NSURL *root in directories) {
-            for (NSString *sub in @[@"", @"UIAddOns", @"global"]) {
+            for (NSString *sub in @[@"", @"UIAddOns"]) {
                 NSURL *directory = sub.length > 0
                     ? [root URLByAppendingPathComponent:sub isDirectory:YES]
                     : root;
-                NSArray<NSURL *> *entries = [fileManager
-                    contentsOfDirectoryAtURL:directory
-                  includingPropertiesForKeys:@[NSURLContentModificationDateKey]
-                                     options:0 error:NULL];
-                for (NSURL *entry in entries) {
-                    NSString *name = entry.lastPathComponent;
-                    if (!LCNPIsSelfModuleName(name)) continue;
-                    NSDate *date = nil;
-                    [entry getResourceValue:&date
-                                     forKey:NSURLContentModificationDateKey
-                                      error:NULL];
-                    if (source == nil ||
-                        [date compare:sourceDate] == NSOrderedDescending) {
-                        source = entry;
-                        sourceDate = date ?: [NSDate distantPast];
-                        sourceName = name;
+                for (NSURL *entry in [fileManager
+                         contentsOfDirectoryAtURL:directory
+                       includingPropertiesForKeys:nil
+                                          options:0 error:NULL]) {
+                    if (LCNPIsSelfModuleName(entry.lastPathComponent)) {
+                        hasHostCopy = YES;
                     }
                 }
             }
         }
-        if (source == nil) return;
+        if (!hasHostCopy) return;
         for (NSURL *root in directories) {
-            NSURL *global = [root URLByAppendingPathComponent:@"global"
-                                                  isDirectory:YES];
-            [fileManager createDirectoryAtURL:global
-                  withIntermediateDirectories:YES attributes:nil error:NULL];
-            NSURL *destination =
-                [global URLByAppendingPathComponent:sourceName];
-            if ([destination.path isEqualToString:source.path]) continue;
-            if ([fileManager fileExistsAtPath:destination.path] &&
-                [self moduleContentEqualAtURL:source
-                                       andURL:destination]) {
-                continue;
-            }
-            [self replaceModuleMirrorFromURL:source
-                                 toDirectory:global
-                                        name:sourceName
-                                     oldName:nil];
-            // global 里旧别名清掉，只留一份免客体加载两遍。
-            for (NSURL *entry in [fileManager
-                     contentsOfDirectoryAtURL:global
-                   includingPropertiesForKeys:nil options:0 error:NULL]) {
-                NSString *name = entry.lastPathComponent;
-                if (LCNPIsSelfModuleName(name) &&
-                    ![name isEqualToString:sourceName]) {
-                    [fileManager removeItemAtURL:entry error:NULL];
+            for (NSString *sub in @[@"global", @"global.disabled"]) {
+                NSURL *global = [root URLByAppendingPathComponent:sub
+                                                      isDirectory:YES];
+                BOOL removedSelf = NO;
+                for (NSURL *entry in [fileManager
+                         contentsOfDirectoryAtURL:global
+                       includingPropertiesForKeys:nil
+                                          options:0 error:NULL]) {
+                    if (LCNPIsSelfModuleName(entry.lastPathComponent) &&
+                        [fileManager removeItemAtURL:entry error:NULL]) {
+                        removedSelf = YES;
+                    }
+                }
+                // 只在刚清掉本插件且文件夹已空时删文件夹：
+                // LC/用户自己的 global 内容绝不动。
+                if (removedSelf &&
+                    [fileManager contentsOfDirectoryAtPath:global.path
+                                                     error:NULL].count == 0) {
+                    [fileManager removeItemAtURL:global error:NULL];
                 }
             }
         }
@@ -12878,7 +12859,7 @@ static NSString *LCNPModuleIdentityKey(NSString *name) {
         [self syncModuleFoldersNativeDirectory:nativeDirectory
                               sharedDirectory:sharedDirectory
                                          failed:failed];
-        [self ensureSelfPluginInGlobalFolders:directories];
+        [self removeSelfPluginFromGlobalFolders:directories];
     } @catch (NSException *exception) {
     }
     return failed;

@@ -73,11 +73,11 @@ static void LCNPEntryAttempt(void) {
 __attribute__((constructor))
 static void LCNPEntryPoint(void) {
     @try {
-        // 本插件同时在 UIAddOns（宿主）与 global（客体触摸监听）：
-        // 宿主进程两份都会被 TweakLoader 加载。类表里登记的是先
-        // 加载那份，后加载这份的类与登记类不在同一镜像时直接跳过，
-        // 免桌面/监控/钩子装两遍。客体只加载 global 那份，类与
-        // 本镜像一致，照常装触摸监听。
+        // 防重复安装守卫：本插件不再往 global 复制重复份，正常
+        // 只在 UIAddOns 加载一份；用户手动在别的文件夹又放一份
+        // 时宿主两份都会被 TweakLoader 加载。类表里登记的是先
+        // 加载那份，后加载这份的类与登记类不在同一镜像时直接
+        // 跳过，免桌面/监控/钩子装两遍。
         Dl_info selfInfo;
         Dl_info classInfo;
         IMP classIMP = [LCNPDesktopManager

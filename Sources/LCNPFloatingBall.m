@@ -42,9 +42,14 @@ typedef NS_ENUM(NSInteger, LCNPFloatingButtonEdge) {
 #pragma mark - 触摸穿透窗口
 
 /// 全屏悬浮窗口只在按钮/竖列处接触摸，其余穿透到客体，不挡应用操作。
+/// 穿透前先旁听这一摸：闲置隐藏时窗口不真藏（球 alpha 为 0），
+/// 摸任意处先经本窗口 hitTest 旁听唤回，再返回 nil 把触摸放给
+/// 客体。这样宿主一侧就能唤回，不必把本插件再复制一份进
+/// global 让客体进程加载（大哥不要重复插件/新建文件夹）。
 @interface LCNPFloatingWindow : UIWindow
 @property (nonatomic, weak) UIView *ballView;
 @property (nonatomic, weak) UIView *dockView;
+@property (nonatomic, copy) void (^onOutsideTouch)(void);
 @end
 
 @implementation LCNPFloatingWindow
@@ -62,6 +67,12 @@ typedef NS_ENUM(NSInteger, LCNPFloatingButtonEdge) {
         if (CGRectContainsPoint(hitRect, local)) {
             return [super hitTest:point withEvent:event] ?: view;
         }
+    }
+    // 球/竖列之外的触摸：旁听唤回/重置闲置计时，触摸照常穿透。
+    // 只认真实触摸事件，布局/无障碍等无事件 hitTest 不误唤回。
+    if (event != nil && event.type == UIEventTypeTouches &&
+        self.onOutsideTouch != nil) {
+        self.onOutsideTouch();
     }
     return nil;
 }
@@ -111,13 +122,13 @@ typedef NS_ENUM(NSInteger, LCNPFloatingButtonEdge) {
 }
 @end
 
-/// 闲置隐藏后摸屏幕任意处唤回：悬浮窗口本身穿透、收不到别处触摸，
-/// 在 UIApplication 事件入口旁听 touchesBegan（不拦截、不改事件），
-/// 仅开关打开时唤回/重置闲置计时。
-/// 多任务客体是 LiveProcess 独立进程、远程场景呈现：客体里的触摸
-/// 直接进客体进程，宿主 sendEvent: 根本收不到，只钩宿主摸客体任意处
-/// 不唤回。客体进程里插件同样被加载，只装旁听钩子发 Darwin 通知，
-/// 宿主收到再唤回；不建界面、不改事件，不挡客体触摸。
+/// 闲置隐藏后摸屏幕任意处唤回：全屏悬浮窗口 hitTest 旁听球外
+/// 触摸后返回 nil 穿透客体（见 LCNPFloatingWindow），闲置隐藏
+/// 时窗口不真藏、只把球淡到 alpha 0，宿主一侧即可唤回。
+/// 不再把本插件复制进 global 让客体进程加载发通知——大哥不要
+/// 新建文件夹重复插件。下面的 sendEvent 旁听与 Darwin 通知只作
+/// 兜底：桌面触摸、经典客体、用户手动把插件放进客体文件夹时
+/// 仍能唤回；不拦截、不改事件，不挡客体触摸。
 @interface UIApplication (LCNPFloatingButtonTouch)
 - (void)lcnp_floatingButtonSendEvent:(UIEvent *)event;
 @end
@@ -170,6 +181,9 @@ static IMP LCNPFloatingBallOriginalSendEventIMP = NULL;
 @property (nonatomic, copy) NSString *dockSignature;
 @property (nonatomic, strong) NSTimer *pendingSingleTapTimer;
 @property (nonatomic, assign) NSTimeInterval lastDoubleTapTime;
+/// 窗口 hitTest 旁听节流：一次触摸可能多次 hitTest，
+/// 0.3 秒内只报一次，免反复重排闲置计时。
+@property (nonatomic, assign) NSTimeInterval lastOutsideTouchNoteTime;
 - (void)ballTouchesBegan:(NSSet<UITouch *> *)touches;
 - (void)ballTouchesMoved:(NSSet<UITouch *> *)touches;
 - (void)ballTouchesEnded:(NSSet<UITouch *> *)touches;
@@ -326,11 +340,16 @@ static IMP LCNPFloatingBallOriginalSendEventIMP = NULL;
     [self applyBallAppearance];
     if (self.idleHidden) {
         // 客体轮询不能把闲置隐藏的按钮顶回来，只有摸屏才唤回。
-        self.window.hidden = YES;
+        // 窗口不真藏：球 alpha 为 0 看不见，窗口留着在 hitTest
+        // 旁听摸任意处唤回（触摸穿透不挡客体），不靠客体进程
+        // 加载本插件发通知，也就不必往 global 复制重复插件。
+        self.window.hidden = NO;
+        self.ball.accessibilityElementsHidden = YES;
         return;
     }
     self.window.hidden = NO;
     self.ball.hidden = NO;
+    self.ball.accessibilityElementsHidden = NO;
     if (self.activeTouch != nil) return;
     if (self.dockExpanded) {
         [self cancelIdleTimers];
@@ -392,6 +411,21 @@ static IMP LCNPFloatingBallOriginalSendEventIMP = NULL;
     self.window = window;
     [self buildBall];
     window.ballView = self.ball;
+    // 球外触摸旁听：hitTest 里只登记，唤回/重排计时延到下一
+    // 轮 runloop，不在事件分发中途改视图层级，触摸照常穿透客体。
+    window.onOutsideTouch = ^{
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (strongSelf == nil) return;
+        NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+        if (now - strongSelf.lastOutsideTouchNoteTime < 0.3) return;
+        strongSelf.lastOutsideTouchNoteTime = now;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            @try {
+                [strongSelf noteScreenTouchBegan];
+            } @catch (NSException *exception) {
+            }
+        });
+    };
     // 不 makeKey：不抢客体键盘/焦点，只显示。
     window.hidden = NO;
     return YES;
@@ -606,7 +640,12 @@ static void LCNPInstallScreenTouchHook(BOOL observeGuestTouch) {
     self.dockSignature = nil;
     void (^finish)(void) = ^{
         [dock removeFromSuperview];
-        if (self.idleHidden) self.window.hidden = YES;
+        // 窗口不真藏：球已淡到 alpha 0，窗口留着 hitTest 旁听
+        // 摸任意处唤回，触摸穿透客体照常操作。
+        if (self.idleHidden) {
+            self.window.hidden = NO;
+            self.ball.accessibilityElementsHidden = YES;
+        }
     };
     if (UIAccessibilityIsReduceMotionEnabled()) {
         self.ball.alpha = 0.0;
@@ -630,6 +669,7 @@ static void LCNPInstallScreenTouchHook(BOOL observeGuestTouch) {
     if (![self ensureWindow]) return;
     self.window.hidden = NO;
     self.ball.hidden = NO;
+    self.ball.accessibilityElementsHidden = NO;
     [self applyBallAppearance];
     [self layoutBallAnimated:NO];
     if (wasHidden) self.ball.alpha = 0.0;
