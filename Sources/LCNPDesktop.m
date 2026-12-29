@@ -8868,12 +8868,14 @@ didFinishPicking:(NSArray<PHPickerResult *> *)results {
 }
 
 - (void)scheduleLaunchGuardTimeoutForToken:(NSUInteger)token {
-    // 防重入标记兜底清除：3 秒与动画路径兜底同口径。客体
+    // 防重入标记兜底清除：15 秒与动画路径兜底同口径。锁定
+    // 应用刷脸验证可能超过 3 秒，提前清 launching 会让桌面
+    // 在回前台时抢回 key，客体按桌面 rootVC 创建被终止。客体
     // 正常出现回桌面时 clearLaunchVisuals 先清并递增 token，
     // 这里自动失效；启动失败路径当场清，不等超时。
     __weak typeof(self) weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
-                                 (int64_t)(3.0 * NSEC_PER_SEC)),
+                                 (int64_t)(15.0 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         __strong typeof(weakSelf) strongSelf = weakSelf;
         if (strongSelf != nil &&
@@ -8926,6 +8928,9 @@ didFinishPicking:(NSArray<PHPickerResult *> *)results {
 
     // 插件主动进应用：先解除回首页桌面锁定并清最小化标记，
     // 轮询随后按真实前台客体藏桌面。
+    // 启动前先同步模块双目录：手动删掉的插件残留清掉，
+    // 不让客体继续加载已删插件。
+    [LCNPModulesViewController syncModuleMirrorsAtHostStartup];
     [[LCNPDesktopManager sharedManager] prepareForGuestLaunch:app];
     // 已在前台的原客体直接带回，不重复 launch；已最小化保活的原客体
     // 恢复原客体（直接进不播展开动画），不走 launch URL、不重启。
@@ -8997,10 +9002,10 @@ didFinishPicking:(NSArray<PHPickerResult *> *)results {
     NSUInteger token = launchGuardToken;
     [self saveCurrentPage];
 
-    // 3 秒兜底从点图标启动动画开始计时（面容锁拦截、openURL completion 不回等情况
+    // 15 秒兜底从点图标启动动画开始计时（面容锁拦截、openURL completion 不回等情况
     // 都能恢复桌面，不卡在放大画面）；客体正常出现时会先复位并递增 token，兜底自动失效。
     __weak typeof(self) weakSelfForFallback = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)),
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(15.0 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         __strong typeof(weakSelfForFallback) fallbackSelf = weakSelfForFallback;
         if (fallbackSelf == nil || fallbackSelf.launchToken != token) {
@@ -9901,6 +9906,9 @@ typedef NS_ENUM(NSInteger, LCNPDesktopMode) {
     if (!self.installRequested) {
         return;
     }
+    // 手动在 Tweaks 文件夹删/改插件后切回 LC 立刻同步，
+    // 不等打开模块页，另一目录残留不继续被客体加载。
+    [LCNPModulesViewController syncModuleMirrorsAtHostStartup];
     if (self.desktopWindow == nil) {
         [self installDesktop];
         return;
@@ -10339,6 +10347,13 @@ typedef NS_ENUM(NSInteger, LCNPDesktopMode) {
             }
             // UnderGuest 是上滑过程中主动露出的，不藏、不旋转。
         } else {
+            if (self.desktopViewController.launching &&
+                self.mode == LCNPDesktopModeAutoHiddenByGuest) {
+                // 启动交接中客体还没可见：绝不把桌面顶回来盖住
+                // 正在创建的客体场景，否则扩展被终止。启动失败
+                // 路径会显式恢复桌面，不靠这里。
+                return;
+            }
             if (self.mode == LCNPDesktopModeAutoHiddenByGuest ||
                 self.mode == LCNPDesktopModeUnderGuest ||
                 (self.mode == LCNPDesktopModeVisible &&

@@ -34,17 +34,20 @@ static BOOL LCNPNativeChromeHooksInstalled[3] = {NO, NO, NO};
 static BOOL LCNPNativeDockHookInstalled = NO;
 static BOOL LCNPNativeUpdateConstraintsHookInstalled = NO;
 static BOOL LCNPNativeDecoratedInitHookInstalled = NO;
+static BOOL LCNPNativeLaunchHookInstalled = NO;
 /// 原生方法原始 IMP（钩子内直调，绝不与超类分类方法交换实现：
 /// 与 UIViewController/NSObject 分类交换会把原始 IMP 塞进超类，
 /// 污染全部 VC/NSObject，且重装载时易递归）。
 typedef void (*LCNPVoidIMP)(id, SEL);
 typedef void (*LCNPVoidObjectIMP)(id, SEL, id);
 typedef id (*LCNPDecoratedInitIMP)(id, SEL, id, id, id, id);
+typedef void (*LCNPLaunchGuestIMP)(id, SEL, id, id);
 static LCNPVoidIMP LCNPNativeMinimizeIMP = NULL;
 static LCNPVoidIMP LCNPNativeCloseIMP = NULL;
 static LCNPVoidObjectIMP LCNPNativeExitIMP = NULL;
 static LCNPVoidIMP LCNPNativeUpdateConstraintsIMP = NULL;
 static LCNPDecoratedInitIMP LCNPNativeDecoratedInitIMP = NULL;
+static LCNPLaunchGuestIMP LCNPNativeLaunchGuestIMP = NULL;
 static BOOL LCNPSuppressingNativeChrome = NO;
 
 #pragma mark - 切换器根控制器（Home Indicator 控制）
@@ -1790,6 +1793,12 @@ static void LCNPVideoSignalCallback(CFNotificationCenterRef center,
     // 桌面靠既有客体可见轮询隐藏，不依赖客体挂在桌面下。
     id effectiveRootVC = rootVC;
     @try {
+        // 不管 rootVC 是谁，客体创建前桌面窗（Normal+1）都不能
+        // 还盖在原生窗上：客体场景不进前台，扩展随即被终止。
+        // 此前只在 rootVC 是桌面时藏桌面，key 已交原生、rootVC
+        // 正常时桌面仍盖着，照样终止。逃生回原生界面时
+        // guestReturnedToForeground 自己拒绝藏桌面。
+        [[LCNPDesktopManager sharedManager] guestReturnedToForeground];
         if ([rootVC isKindOfClass:[UIViewController class]] &&
             [NSStringFromClass([rootVC class]) hasPrefix:@"LCNP"]) {
             UIViewController *nativeRoot = nil;
@@ -1819,8 +1828,6 @@ static void LCNPVideoSignalCallback(CFNotificationCenterRef center,
                 // 不算前台，扩展随即被系统中断终止。init 前同步
                 // 藏桌面并把 key 交原生窗，客体按前台创建；启动
                 // 失败轮询见不到客体会把桌面恢复回来。
-                [[LCNPDesktopManager sharedManager]
-                    guestReturnedToForeground];
                 [nativeWindow makeKeyWindow];
             }
         }
@@ -1851,9 +1858,37 @@ static void LCNPVideoSignalCallback(CFNotificationCenterRef center,
 
 @interface NSObject (LCNPNativeDockHooks)
 - (void)lcnp_showDock;
++ (void)lcnp_launchMultitaskGuestApp:(id)displayName
+                  completionHandler:(id)completionHandler;
 @end
 
 @implementation NSObject (LCNPNativeDockHooks)
++ (void)lcnp_launchMultitaskGuestApp:(id)displayName
+                  completionHandler:(id)completionHandler {
+    // 官方 launchMultitaskGuestApp 按 keyWindow.rootVC 创建客体：
+    // 调用前先藏桌面、把 key 交原生窗，rootVC 才是原生 hosting，
+    // 客体不挂桌面、不被桌面盖住。原方法内部 dispatch_async
+    // 主队列创建客体，这里同步藏桌面必在创建之前。
+    @try {
+        if ([NSThread isMainThread]) {
+            [[LCNPDesktopManager sharedManager]
+                guestReturnedToForeground];
+        } else {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [[LCNPDesktopManager sharedManager]
+                    guestReturnedToForeground];
+            });
+        }
+    } @catch (NSException *exception) {
+    }
+    if (LCNPNativeLaunchGuestIMP != NULL) {
+        LCNPNativeLaunchGuestIMP(
+            self,
+            NSSelectorFromString(
+                @"launchMultitaskGuestApp:completionHandler:"),
+            displayName, completionHandler);
+    }
+}
 - (void)lcnp_showDock {
     // 不调用原 showDock：灰坞不出现、不抢边缘手势。self 就是坞管理器
     // 实例，直接置折叠不经 shared；再重申抑制状态兜底。
@@ -2523,6 +2558,31 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
                 LCNPNativeDockHookInstalled = LCNPInstallNativeHook(
                     dockClass, NSSelectorFromString(@"showDock"),
                     hooked, NULL);
+            }
+        }
+        if (!LCNPNativeLaunchHookInstalled) {
+            Class utilsClass = NSClassFromString(@"LCUtils");
+            SEL launchSelector = NSSelectorFromString(
+                @"launchMultitaskGuestApp:completionHandler:");
+            Method launchMethod = utilsClass != Nil
+                ? class_getClassMethod(utilsClass, launchSelector)
+                : NULL;
+            Method hooked = class_getClassMethod(
+                [NSObject class],
+                @selector(lcnp_launchMultitaskGuestApp:
+                              completionHandler:));
+            if (launchMethod != NULL && hooked != NULL &&
+                LCNPMethodSignaturesMatch(launchMethod, hooked)) {
+                IMP current = method_getImplementation(launchMethod);
+                IMP hookIMP = method_getImplementation(hooked);
+                if (current == hookIMP) {
+                    LCNPNativeLaunchHookInstalled = YES;
+                } else if (LCNPNativeLaunchGuestIMP == NULL) {
+                    LCNPNativeLaunchGuestIMP =
+                        (LCNPLaunchGuestIMP)current;
+                    method_setImplementation(launchMethod, hookIMP);
+                    LCNPNativeLaunchHookInstalled = YES;
+                }
             }
         }
     } @catch (NSException *exception) {
