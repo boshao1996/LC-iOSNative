@@ -1032,14 +1032,14 @@ static void LCNPPetInstallClawd(NSDictionary *entry,
                                 &installError);
                             dispatch_async(dispatch_get_main_queue(), ^{
                                 [LCNPLog breadcrumb:[NSString
-                                    stringWithFormat:ok
-                                    ? @"Clawd 下载成功 %@ SVG 渲染 %lu帧"
-                                    : @"Clawd 下载失败 %@ %@",
+                                    stringWithFormat:
+                                    @"Clawd 下载%@ %@ SVG %@ %lu帧",
+                                    ok ? @"成功" : @"失败",
                                     entry[@"name"] ?: @"?",
+                                    ok ? @"" : (installError
+                                        .localizedDescription ?: @""),
                                     ok ? (unsigned long)pngFrames.count
-                                       : 0,
-                                    installError.localizedDescription
-                                        ?: @""]];
+                                       : 0]];
                                 done(ok ? nil : installError);
                             });
                         });
@@ -1063,9 +1063,9 @@ static void LCNPPetInstallClawd(NSDictionary *entry,
                         }
                     }
                     dispatch_async(dispatch_get_main_queue(), ^{
-                        [LCNPLog breadcrumb:[NSString stringWithFormat:ok
-                            ? @"Clawd 下载成功 %@ %@ %lu帧"
-                            : @"Clawd 下载失败 %@ %@",
+                        [LCNPLog breadcrumb:[NSString stringWithFormat:
+                            @"Clawd 下载%@ %@ %@ %lu帧",
+                            ok ? @"成功" : @"失败",
                             entry[@"name"] ?: @"?",
                             ok ? idleFile.pathExtension.lowercaseString
                                : (installError.localizedDescription
@@ -1183,10 +1183,9 @@ static void LCNPPetInstallCustomData(NSData *data, NSString *name,
                                                pngFrames, delay,
                                                &installError);
                 dispatch_async(dispatch_get_main_queue(), ^{
-                    [LCNPLog breadcrumb:[NSString stringWithFormat:ok
-                        ? @"自定义导入成功 %@ SVG %lu帧"
-                        : @"自定义导入失败 %@",
-                        name ?: @"?",
+                    [LCNPLog breadcrumb:[NSString stringWithFormat:
+                        @"自定义导入%@ %@ SVG %lu帧",
+                        ok ? @"成功" : @"失败", name ?: @"?",
                         ok ? (unsigned long)pngFrames.count : 0]];
                     done(ok ? key : nil, ok ? nil : installError);
                 });
@@ -1211,10 +1210,10 @@ static void LCNPPetInstallCustomData(NSData *data, NSString *name,
             }
         }
         dispatch_async(dispatch_get_main_queue(), ^{
-            [LCNPLog breadcrumb:[NSString stringWithFormat:ok
-                ? @"自定义导入成功 %@ %@ %lu帧"
-                : @"自定义导入失败 %@ %@",
-                name ?: @"?", ext, (unsigned long)frameCount]];
+            [LCNPLog breadcrumb:[NSString stringWithFormat:
+                @"自定义导入%@ %@ %@ %lu帧",
+                ok ? @"成功" : @"失败", name ?: @"?", ext,
+                (unsigned long)frameCount]];
             done(ok ? key : nil, ok ? nil
                 : LCNPPetError(@"图片格式不支持或损坏，未导入。"));
         });
