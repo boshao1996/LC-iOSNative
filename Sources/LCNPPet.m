@@ -151,7 +151,9 @@ static void LCNPPetFetchData(NSString *original,
         return;
     }
     __block void (^attempt)(NSUInteger) = nil;
+    __weak __typeof(attempt) weakAttempt = nil;
     attempt = ^(NSUInteger index) {
+        __strong __typeof(attempt) attempt = weakAttempt;
         NSURL *url = [NSURL URLWithString:candidates[index]];
         NSMutableURLRequest *request =
             [NSMutableURLRequest requestWithURL:url];
@@ -180,6 +182,7 @@ static void LCNPPetFetchData(NSString *original,
             });
         }] resume];
     };
+    weakAttempt = attempt;
     attempt(0);
 }
 
@@ -568,7 +571,9 @@ static void LCNPPetFetchRange(NSString *url, NSUInteger start,
                                            NSError *_Nullable error)) {
     NSArray<NSString *> *candidates = LCNPPetCandidateURLs(url);
     __block void (^attempt)(NSUInteger) = nil;
+    __weak __typeof(attempt) weakAttempt = nil;
     attempt = ^(NSUInteger index) {
+        __strong __typeof(attempt) attempt = weakAttempt;
         NSMutableURLRequest *request = [NSMutableURLRequest
             requestWithURL:[NSURL URLWithString:candidates[index]]];
         request.timeoutInterval = 60.0;
@@ -603,6 +608,7 @@ static void LCNPPetFetchRange(NSString *url, NSUInteger start,
         done(nil, NO, LCNPPetError(@"地址无效。"));
         return;
     }
+    weakAttempt = attempt;
     attempt(0);
 }
 
