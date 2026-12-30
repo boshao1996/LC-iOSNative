@@ -752,8 +752,14 @@ static void LCNPPetInstallClawd(NSDictionary *entry,
 @property (nonatomic, strong) NSArray<NSDictionary *> *clawdEntries;
 @property (nonatomic, assign) NSInteger codexPage;
 @property (nonatomic, assign) NSInteger codexTotalPages;
-@property (nonatomic, assign) BOOL loading;
-@property (nonatomic, copy) NSString *statusText;
+// 两源各自的加载状态与代次：共用一个 loading 时 Codex 在途
+// 切到 Clawd 会被挡住不加载、状态文案还停在 Codex。
+@property (nonatomic, assign) BOOL codexLoading;
+@property (nonatomic, assign) BOOL clawdLoading;
+@property (nonatomic, copy) NSString *codexStatus;
+@property (nonatomic, copy) NSString *clawdStatus;
+@property (nonatomic, assign) NSUInteger codexGeneration;
+@property (nonatomic, assign) NSUInteger clawdGeneration;
 @property (nonatomic, copy) NSString *downloadingKey;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, UIImage *> *previewCache;
 @property (nonatomic, strong) NSMutableSet<NSString *> *previewLoading;
@@ -835,11 +841,26 @@ static void LCNPPetInstallClawd(NSDictionary *entry,
     return filtered;
 }
 
+- (BOOL)currentLoading {
+    return [self isCodexTab] ? self.codexLoading : self.clawdLoading;
+}
+
+- (NSString *)currentStatus {
+    return [self isCodexTab] ? self.codexStatus : self.clawdStatus;
+}
+
 - (void)sourceChanged {
+    [LCNPLog breadcrumb:[self isCodexTab]
+        ? @"宠物商店切到 Codex Pets" : @"宠物商店切到 Clawd 官方"];
     [self.tableView reloadData];
-    if (([self isCodexTab] && self.codexEntries.count == 0) ||
-        (![self isCodexTab] && self.clawdEntries.count == 0)) {
-        [self refreshCatalog];
+    // 已缓存列表直接显示；没缓存且没在途才拉（失败后切回
+    // 该源也会重拉，手动刷新同理，不自动无限重试）。
+    if ([self isCodexTab]) {
+        if (self.codexEntries.count == 0 && !self.codexLoading) {
+            [self loadCodexPage:1];
+        }
+    } else if (self.clawdEntries.count == 0 && !self.clawdLoading) {
+        [self loadClawdCatalog];
     }
 }
 
@@ -860,26 +881,37 @@ static void LCNPPetInstallClawd(NSDictionary *entry,
 }
 
 - (void)refreshCatalog {
+    [LCNPLog breadcrumb:[self isCodexTab]
+        ? @"宠物商店手动刷新 Codex Pets" : @"宠物商店手动刷新 Clawd 官方"];
     if ([self isCodexTab]) {
         self.codexPage = 0;
         self.codexEntries = @[];
         [self loadCodexPage:1];
     } else {
+        self.clawdEntries = @[];
         [self loadClawdCatalog];
     }
 }
 
-- (void)setLoading:(BOOL)loading status:(NSString *)status {
-    self.loading = loading;
-    self.statusText = status;
+- (void)setLoading:(BOOL)loading
+            status:(NSString *)status
+          forCodex:(BOOL)codex {
+    if (codex) {
+        self.codexLoading = loading;
+        self.codexStatus = status;
+    } else {
+        self.clawdLoading = loading;
+        self.clawdStatus = status;
+    }
     [self.tableView reloadData];
 }
 
 - (void)loadCodexPage:(NSInteger)page {
-    if (self.loading) return;
+    if (self.codexLoading && page > 1) return;
+    NSUInteger generation = ++self.codexGeneration;
     [LCNPLog breadcrumb:[NSString stringWithFormat:
         @"Codex 目录加载 第%ld页", (long)page]];
-    [self setLoading:YES status:@"正在加载 Codex Pets…"];
+    [self setLoading:YES status:@"正在加载 Codex Pets…" forCodex:YES];
     NSString *query = [self.searchBar.text
         stringByTrimmingCharactersInSet:
             [NSCharacterSet whitespaceCharacterSet]] ?: @"";
@@ -893,7 +925,7 @@ static void LCNPPetInstallClawd(NSDictionary *entry,
         [NSURLQueryItem queryItemWithName:@"sort" value:@"new"],
         [NSURLQueryItem queryItemWithName:@"q" value:query]];
     __weak typeof(self) weakSelf = self;
-    LCNPPetFetchData(components.URL.absoluteString, 25.0,
+    LCNPPetFetchData(components.URL.absoluteString, 8.0,
         ^BOOL(NSData *data) {
             id json = [NSJSONSerialization JSONObjectWithData:data
                                                       options:0 error:NULL];
@@ -903,10 +935,15 @@ static void LCNPPetInstallClawd(NSDictionary *entry,
         ^(NSData *data, NSError *error) {
             __strong typeof(weakSelf) strongSelf = weakSelf;
             if (strongSelf == nil) return;
+            if (generation != strongSelf.codexGeneration) {
+                [LCNPLog breadcrumb:@"Codex 目录过期回调丢弃"];
+                return;
+            }
             if (data.length == 0) {
                 [LCNPLog breadcrumb:@"Codex 目录加载失败"];
                 [strongSelf setLoading:NO
-                    status:error.localizedDescription ?: @"加载失败，点右上角刷新重试。"];
+                    status:error.localizedDescription ?: @"加载失败，点右上角刷新重试。"
+                    forCodex:YES];
                 return;
             }
             [LCNPLog breadcrumb:@"Codex 目录回调到达"];
@@ -956,17 +993,20 @@ static void LCNPPetInstallClawd(NSDictionary *entry,
                     respondsToSelector:@selector(integerValue)]
                     ? [json[@"totalPages"] integerValue]
                     : strongSelf.codexPage;
+            [LCNPLog breadcrumb:[NSString stringWithFormat:
+                @"Codex 目录加载成功 %ld只", (long)entries.count]];
             [strongSelf setLoading:NO status:
-                entries.count == 0 ? @"没有找到宠物，换个关键词试试。" : nil];
+                entries.count == 0 ? @"没有找到宠物，换个关键词试试。" : nil
+                forCodex:YES];
         });
 }
 
 - (void)loadClawdCatalog {
-    if (self.loading) return;
+    NSUInteger generation = ++self.clawdGeneration;
     [LCNPLog breadcrumb:@"Clawd 目录加载"];
-    [self setLoading:YES status:@"正在加载 Clawd 官方…"];
+    [self setLoading:YES status:@"正在加载 Clawd 官方…" forCodex:NO];
     __weak typeof(self) weakSelf = self;
-    LCNPPetFetchData(LCNPPetClawdCatalog, 25.0,
+    LCNPPetFetchData(LCNPPetClawdCatalog, 8.0,
         ^BOOL(NSData *data) {
             id json = [NSJSONSerialization JSONObjectWithData:data
                                                       options:0 error:NULL];
@@ -976,9 +1016,15 @@ static void LCNPPetInstallClawd(NSDictionary *entry,
         ^(NSData *data, NSError *error) {
             __strong typeof(weakSelf) strongSelf = weakSelf;
             if (strongSelf == nil) return;
+            if (generation != strongSelf.clawdGeneration) {
+                [LCNPLog breadcrumb:@"Clawd 目录过期回调丢弃"];
+                return;
+            }
             if (data.length == 0) {
+                [LCNPLog breadcrumb:@"Clawd 目录加载失败"];
                 [strongSelf setLoading:NO
-                    status:error.localizedDescription ?: @"加载失败，点右上角刷新重试。"];
+                    status:error.localizedDescription ?: @"加载失败，点右上角刷新重试。"
+                    forCodex:NO];
                 return;
             }
             NSDictionary *json = [NSJSONSerialization
@@ -1024,8 +1070,11 @@ static void LCNPPetInstallClawd(NSDictionary *entry,
                     @"codex": @NO}];
             }
             strongSelf.clawdEntries = entries;
+            [LCNPLog breadcrumb:[NSString stringWithFormat:
+                @"Clawd 目录加载成功 %ld只", (long)entries.count]];
             [strongSelf setLoading:NO status:
-                entries.count == 0 ? @"目录为空，点右上角刷新重试。" : nil];
+                entries.count == 0 ? @"目录为空，点右上角刷新重试。" : nil
+                forCodex:NO];
         });
 }
 
@@ -1043,7 +1092,7 @@ static void LCNPPetInstallClawd(NSDictionary *entry,
 - (NSString *)tableView:(UITableView *)tableView
     titleForFooterInSection:(NSInteger)section {
     if (section != 1) return nil;
-    if (self.statusText.length > 0) return self.statusText;
+    if ([self currentStatus].length > 0) return [self currentStatus];
     return @"点宠物下载并换上，左滑可删除已下载形象；手势与原悬浮球一致。";
 }
 
@@ -1055,7 +1104,7 @@ static void LCNPPetInstallClawd(NSDictionary *entry,
         self.codexPage < self.codexTotalPages) {
         count += 1; // 加载更多
     }
-    return MAX(count, self.loading || self.statusText.length > 0 ? 1 : 0);
+    return MAX(count, [self currentLoading] || [self currentStatus].length > 0 ? 1 : 0);
 }
 
 - (void)loadPreviewForEntry:(NSDictionary *)entry {
@@ -1112,7 +1161,7 @@ static void LCNPPetInstallClawd(NSDictionary *entry,
         BOOL loadMore = [self isCodexTab] && entries.count > 0 &&
             self.codexPage < self.codexTotalPages;
         cell.textLabel.text = loadMore ? @"加载更多"
-            : (self.loading ? @"加载中…" : @"暂无宠物");
+            : ([self currentLoading] ? @"加载中…" : @"暂无宠物");
         cell.detailTextLabel.text = nil;
         cell.imageView.image = nil;
         cell.selectionStyle = loadMore
@@ -1157,7 +1206,7 @@ static void LCNPPetInstallClawd(NSDictionary *entry,
     }
     NSArray<NSDictionary *> *entries = [self visibleEntries];
     if (indexPath.row >= (NSInteger)entries.count) {
-        if ([self isCodexTab] && !self.loading &&
+        if ([self isCodexTab] && !self.codexLoading &&
             self.codexPage < self.codexTotalPages) {
             [self loadCodexPage:self.codexPage + 1];
         }
