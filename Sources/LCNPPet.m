@@ -150,10 +150,10 @@ static void LCNPPetFetchData(NSString *original,
         completion(nil, LCNPPetError(@"地址无效。"));
         return;
     }
+    // attempt 必须自持有：只 weak 引用时函数一返回块就释放，
+    // 直连失败走重试会调用 nil 块闪退。终局置 nil 断开引用环。
     __block void (^attempt)(NSUInteger) = nil;
-    __weak __typeof(attempt) weakAttempt = nil;
     attempt = ^(NSUInteger index) {
-        __strong __typeof(attempt) attempt = weakAttempt;
         NSURL *url = [NSURL URLWithString:candidates[index]];
         NSMutableURLRequest *request =
             [NSMutableURLRequest requestWithURL:url];
@@ -168,10 +168,12 @@ static void LCNPPetFetchData(NSString *original,
                 (validate == nil || validate(data));
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (ok) {
+                    attempt = nil;
                     completion(data, nil);
                 } else if (index + 1 < candidates.count) {
                     attempt(index + 1);
                 } else {
+                    attempt = nil;
                     NSString *detail = error.localizedDescription ?: 
                         [NSString stringWithFormat:@"HTTP %ld", (long)status];
                     completion(nil, LCNPPetError([NSString
@@ -182,7 +184,6 @@ static void LCNPPetFetchData(NSString *original,
             });
         }] resume];
     };
-    weakAttempt = attempt;
     attempt(0);
 }
 
@@ -570,10 +571,9 @@ static void LCNPPetFetchRange(NSString *url, NSUInteger start,
                                            BOOL whole,
                                            NSError *_Nullable error)) {
     NSArray<NSString *> *candidates = LCNPPetCandidateURLs(url);
+    // 同 FetchData：attempt 自持有，终局置 nil 断开引用环。
     __block void (^attempt)(NSUInteger) = nil;
-    __weak __typeof(attempt) weakAttempt = nil;
     attempt = ^(NSUInteger index) {
-        __strong __typeof(attempt) attempt = weakAttempt;
         NSMutableURLRequest *request = [NSMutableURLRequest
             requestWithURL:[NSURL URLWithString:candidates[index]]];
         request.timeoutInterval = 60.0;
@@ -588,13 +588,16 @@ static void LCNPPetFetchRange(NSString *url, NSUInteger start,
                     ? [(NSHTTPURLResponse *)response statusCode] : 0;
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (error == nil && status == 206 && data.length > 0) {
+                    attempt = nil;
                     done(data, NO, nil);
                 } else if (error == nil && status == 200 &&
                            data.length > 0) {
+                    attempt = nil;
                     done(data, YES, nil);
                 } else if (index + 1 < candidates.count) {
                     attempt(index + 1);
                 } else {
+                    attempt = nil;
                     done(nil, NO, LCNPPetError([NSString stringWithFormat:
                         @"下载失败（%@），请换网络后重试。",
                         error.localizedDescription ?:
@@ -608,7 +611,6 @@ static void LCNPPetFetchRange(NSString *url, NSUInteger start,
         done(nil, NO, LCNPPetError(@"地址无效。"));
         return;
     }
-    weakAttempt = attempt;
     attempt(0);
 }
 
@@ -940,9 +942,14 @@ static void LCNPPetInstallClawd(NSDictionary *entry,
                     @"codex": @YES}];
             }
             strongSelf.codexEntries = entries;
-            strongSelf.codexPage = [json[@"page"] integerValue];
+            strongSelf.codexPage =
+                [json[@"page"] respondsToSelector:@selector(integerValue)]
+                    ? [json[@"page"] integerValue] : page;
             strongSelf.codexTotalPages =
-                [json[@"totalPages"] integerValue];
+                [json[@"totalPages"]
+                    respondsToSelector:@selector(integerValue)]
+                    ? [json[@"totalPages"] integerValue]
+                    : strongSelf.codexPage;
             [strongSelf setLoading:NO status:
                 entries.count == 0 ? @"没有找到宠物，换个关键词试试。" : nil];
         });
@@ -973,9 +980,15 @@ static void LCNPPetInstallClawd(NSDictionary *entry,
             for (NSDictionary *theme in json[@"themes"]) {
                 if (![theme isKindOfClass:[NSDictionary class]]) continue;
                 NSString *petId = theme[@"id"];
-                NSDictionary *names = theme[@"name"];
-                NSDictionary *archive = theme[@"archive"];
-                NSDictionary *preview = theme[@"preview"];
+                NSDictionary *names =
+                    [theme[@"name"] isKindOfClass:[NSDictionary class]]
+                        ? theme[@"name"] : nil;
+                NSDictionary *archive =
+                    [theme[@"archive"] isKindOfClass:[NSDictionary class]]
+                        ? theme[@"archive"] : nil;
+                NSDictionary *preview =
+                    [theme[@"preview"] isKindOfClass:[NSDictionary class]]
+                        ? theme[@"preview"] : nil;
                 NSString *name = [names[@"zh"]
                     isKindOfClass:[NSString class]] &&
                     [names[@"zh"] length] > 0 ? names[@"zh"] : names[@"en"];
@@ -1191,7 +1204,9 @@ static void LCNPPetInstallClawd(NSDictionary *entry,
     commitEditingStyle:(UITableViewCellEditingStyle)editingStyle
      forRowAtIndexPath:(NSIndexPath *)indexPath {
     if (editingStyle != UITableViewCellEditingStyleDelete) return;
-    NSDictionary *entry = [self visibleEntries][indexPath.row];
+    NSArray<NSDictionary *> *entries = [self visibleEntries];
+    if (indexPath.row >= (NSInteger)entries.count) return;
+    NSDictionary *entry = entries[indexPath.row];
     NSString *key = entry[@"key"];
     [[NSFileManager defaultManager]
         removeItemAtPath:LCNPPetDirectoryForKey(key) error:NULL];
