@@ -1143,7 +1143,9 @@ static void LCNPPetInstallCustomData(NSData *data, NSString *name,
         for (NSString *want in @[@"apng", @"gif", @"webp", @"png",
                                  @"jpg", @"jpeg", @"svg"]) {
             for (NSDictionary *entry in entries) {
-                if ([entry[@"name"].pathExtension.lowercaseString
+                NSString *entryName = entry[@"name"];
+                if ([entryName isKindOfClass:[NSString class]] &&
+                    [entryName.pathExtension.lowercaseString
                         isEqualToString:want]) { picked = entry; break; }
             }
             if (picked) break;
@@ -1155,7 +1157,7 @@ static void LCNPPetInstallCustomData(NSData *data, NSString *name,
             return;
         }
         data = inner;
-        ext = picked[@"name"].pathExtension.lowercaseString;
+        ext = [(NSString *)picked[@"name"] pathExtension].lowercaseString;
     }
     BOOL isSVG = [ext isEqualToString:@"svg"] ||
         (data.length > 0 &&
