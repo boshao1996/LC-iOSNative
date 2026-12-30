@@ -49,6 +49,9 @@ typedef NS_ENUM(NSInteger, LCNPFloatingButtonEdge) {
 /// global 让客体进程加载（大哥不要重复插件/新建文件夹）。
 @interface LCNPFloatingWindow : UIWindow
 @property (nonatomic, weak) UIView *ballView;
+/// 球闲置完全隐藏（alpha 0）：球位触摸仍直达球本体，
+/// 点击/长按一次到位（唤回+原手势），不被当球外触摸吞掉。
+@property (nonatomic, assign) BOOL ballIdleHidden;
 @property (nonatomic, weak) UIView *dockView;
 @property (nonatomic, copy) void (^onOutsideTouch)(void);
 @end
@@ -62,7 +65,9 @@ typedef NS_ENUM(NSInteger, LCNPFloatingButtonEdge) {
                                  self.ballView ?: [NSNull null]]) {
         if (![candidate isKindOfClass:[UIView class]]) continue;
         UIView *view = (UIView *)candidate;
-        if (view.hidden || view.alpha <= 0.01 || view.superview == nil) continue;
+        BOOL hiddenBall = view == self.ballView && self.ballIdleHidden;
+        if (view.hidden || (view.alpha <= 0.01 && !hiddenBall) ||
+            view.superview == nil) continue;
         CGPoint local = [view convertPoint:point fromView:self];
         CGRect hitRect = CGRectInset(view.bounds, -6.0, -6.0);
         if (CGRectContainsPoint(hitRect, local)) {
@@ -223,11 +228,17 @@ static IMP LCNPFloatingBallOriginalSendEventIMP = NULL;
 - (void)layoutBallAnimated:(BOOL)animated;
 - (void)hideForIdle;
 - (void)performLongPress;
+- (void)ballActionFeedback;
 - (void)refreshFloatingBallVisibility;
 - (void)applyIdleWakeCaptureBackground;
 @end
 
 @implementation LCNPFloatingBallManager
+
+- (void)setIdleHidden:(BOOL)idleHidden {
+    _idleHidden = idleHidden;
+    self.window.ballIdleHidden = idleHidden;
+}
 
 + (instancetype)sharedManager {
     static LCNPFloatingBallManager *manager = nil;
@@ -433,6 +444,7 @@ static IMP LCNPFloatingBallOriginalSendEventIMP = NULL;
     window.rootViewController = root;
     self.rootViewController = root;
     self.window = window;
+    window.ballIdleHidden = self.idleHidden;
     [self buildBall];
     window.ballView = self.ball;
     // 球外触摸旁听：hitTest 里只登记，唤回/重排计时延到下一
@@ -725,6 +737,7 @@ static void LCNPInstallScreenTouchHook(BOOL observeGuestTouch) {
     if (wasHidden) self.ball.alpha = 0.0;
     [self applyBallAlphaAnimated:YES];
     [self startRedDotBlinkIfNeeded];
+    if (self.petActive) [self schedulePetFrame];
     if (!self.dockExpanded) [self scheduleIdleHide];
 }
 
@@ -1076,10 +1089,18 @@ static const NSTimeInterval LCNPBallDoubleTapWindow = 0.32;
     self.lastMovePoint = self.touchStartPoint;
     self.lastMoveTime = self.touchStartTime;
     [self cancelIdleTimers];
-    if (self.idleStage != LCNPFloatingBallIdleStageNormal) {
+    if (self.idleHidden) {
+        // 停靠完全隐藏时点/长按球位：先探头唤回给反馈，
+        // 同一次触摸继续走单击/双击/长按状态机，不吞手势。
+        [self wakeFromIdleHidden];
+        [self ballActionFeedback];
+    } else if (self.idleStage != LCNPFloatingBallIdleStageNormal) {
+        // 贴边露半停靠：点/长按立即探头回完整位置+轻震反馈，
+        // 按下缩放随后叠加，不被探头动画的 transform 吞掉。
         self.idleStage = LCNPFloatingBallIdleStageNormal;
         [self layoutBallAnimated:YES];
         [self applyBallAlphaAnimated:YES];
+        [self ballActionFeedback];
     }
     [self setBallPressed:YES];
 
@@ -1229,6 +1250,15 @@ static const NSTimeInterval LCNPBallDoubleTapWindow = 0.32;
 }
 
 - (void)performLongPress {
+    // 长按始终先探头反馈：停靠露半/完全隐藏都先回完整可见态，
+    // 再关全部回桌面，两者不冲突。
+    if (self.idleHidden) {
+        [self wakeFromIdleHidden];
+    } else if (self.idleStage != LCNPFloatingBallIdleStageNormal) {
+        self.idleStage = LCNPFloatingBallIdleStageNormal;
+        [self layoutBallAnimated:YES];
+        [self applyBallAlphaAnimated:YES];
+    }
     self.longPressTriggered = YES;
     [self.pendingSingleTapTimer invalidate];
     self.pendingSingleTapTimer = nil;

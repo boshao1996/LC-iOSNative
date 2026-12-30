@@ -33,6 +33,7 @@ build() {
   fi
   echo "Sources: ${sources[*]}"
 
+  python3 scripts/check_floating_state.py
   rm -f "$OUTPUT" dist/LC-iOSNative_v"${VERSION}"_open*.dylib dist/LC-iOSNative_v"${VERSION}"_switch*.dylib
   local clang_status=0
   set -x
@@ -45,6 +46,8 @@ build() {
     -Oz \
     -g0 \
     -fvisibility=hidden \
+    -fvisibility-inlines-hidden \
+    -Wl,-dead_strip \
     -dynamiclib \
     -install_name "@rpath/LC-iOSNative.dylib" \
     -framework UIKit \
