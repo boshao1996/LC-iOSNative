@@ -4,7 +4,9 @@
 //   pet.json + spritesheet.webp（8 列精灵图，待机为第 0 行 6 帧）。
 // - Clawd 官方：raw.githubusercontent.com 的 catalog-v1.json 目录，
 //   主题 zip 内 theme.json 的 states.idle 指向待机动画资源
-//   （apng/webp/png）。主题包可达上百 MB，只用 Range 请求抽
+//   （实测目录 idle 分布：apng、动态 webp、svg CSS 动画）。
+//   优先选 ImageIO 可解的待机动画；只有 svg 时用 WKWebView
+//   渲染逐帧截图存 PNG 帧序列。主题包可达上百 MB，只用 Range 抽
 //   theme.json 与 idle 资源两件，不整包下载；Range 不支持时
 //   才整包下载抽取。
 // 网络兜底：GitHub/raw 地址复用设置里现成的 GitHub 加速代理
@@ -20,6 +22,9 @@
 #import "LCNPCommon.h"
 #import "LCNPLog.h"
 #import <ImageIO/ImageIO.h>
+#import <WebKit/WebKit.h>
+#import <PhotosUI/PhotosUI.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <zlib.h>
 #import <string.h>
 
@@ -459,11 +464,32 @@ static BOOL LCNPPetDecodeAsset(NSString *path, NSString *source,
     NSString *source = meta[@"source"];
     if (![asset isKindOfClass:[NSString class]] ||
         ![source isKindOfClass:[NSString class]]) return NO;
-    NSString *path = [LCNPPetDirectoryForKey(key)
-        stringByAppendingPathComponent:asset.lastPathComponent];
+    NSString *dir = LCNPPetDirectoryForKey(key);
+    NSString *path = [dir stringByAppendingPathComponent:
+        asset.lastPathComponent];
     NSArray<UIImage *> *decodedFrames = nil;
     NSArray<NSNumber *> *decodedDelays = nil;
-    if (!LCNPPetDecodeAsset(path, source, &decodedFrames, &decodedDelays)) {
+    NSUInteger frameCount = [meta[@"frames"] unsignedIntegerValue];
+    if (frameCount > 0) {
+        // SVG 渲染落盘的 PNG 帧序列 frame-00.png…
+        NSMutableArray<UIImage *> *frames = [NSMutableArray array];
+        NSMutableArray<NSNumber *> *delays = [NSMutableArray array];
+        double delay = [meta[@"delay"] doubleValue];
+        if (delay < 0.03 || delay > 2.0) delay = 0.12;
+        for (NSUInteger i = 0; i < frameCount; i++) {
+            NSString *framePath = [dir stringByAppendingPathComponent:
+                [NSString stringWithFormat:@"frame-%02lu.png",
+                    (unsigned long)i]];
+            UIImage *image = [UIImage imageWithContentsOfFile:framePath];
+            if (image == nil) break;
+            [frames addObject:image];
+            [delays addObject:@(delay)];
+        }
+        if (frames.count == 0) return NO;
+        decodedFrames = frames;
+        decodedDelays = delays;
+    } else if (!LCNPPetDecodeAsset(path, source, &decodedFrames,
+                                   &decodedDelays)) {
         return NO;
     }
     @synchronized (self) {
@@ -506,6 +532,225 @@ static BOOL LCNPPetInstall(NSString *key, NSString *name,
     if (ok) {
         NSDictionary *meta = @{@"name": name ?: @"", @"source": source,
                                @"asset": assetName.lastPathComponent};
+        NSData *metaData = [NSJSONSerialization dataWithJSONObject:meta
+                                                           options:0
+                                                             error:NULL];
+        ok = metaData.length > 0 && [metaData writeToFile:
+            [staging stringByAppendingPathComponent:@"meta.json"]
+                                               atomically:YES];
+    }
+    NSString *target = LCNPPetDirectoryForKey(key);
+    if (ok) {
+        [fm removeItemAtPath:target error:NULL];
+        ok = [fm moveItemAtPath:staging toPath:target error:NULL];
+    }
+    if (!ok) {
+        [fm removeItemAtPath:staging error:NULL];
+        if (error) *error = LCNPPetError(@"形象校验失败，未安装。");
+    }
+    return ok;
+}
+
+/// SVG 待机动画（CSS @keyframes）渲染：WKWebView 离屏加载，
+/// 按动画周期逐帧截图。目录实测机器猫/元气 Clawd 的 idle
+/// 只有 svg，ImageIO 解不了，走这条路存 PNG 帧序列。
+@interface LCNPPetSVGRenderer : NSObject <WKNavigationDelegate>
+@property (nonatomic, strong) WKWebView *webView;
+@property (nonatomic, strong) NSMutableArray<NSData *> *pngFrames;
+@property (nonatomic, assign) NSUInteger targetFrames;
+@property (nonatomic, assign) NSTimeInterval interval;
+@property (nonatomic, assign) BOOL finished;
+@property (nonatomic, copy) void (^done)(NSArray<NSData *> *_Nullable,
+                                         NSTimeInterval,
+                                         NSError *_Nullable);
+- (void)startWithSVG:(NSString *)svg cycle:(NSTimeInterval)cycle;
+@end
+
+static NSMutableArray<LCNPPetSVGRenderer *> *LCNPPetActiveRenderers(void) {
+    static NSMutableArray *renderers = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ renderers = [NSMutableArray array]; });
+    return renderers;
+}
+
+@implementation LCNPPetSVGRenderer
+
+- (void)finishWithError:(NSError *)error {
+    if (self.finished) return;
+    self.finished = YES;
+    [self.webView removeFromSuperview];
+    self.webView.navigationDelegate = nil;
+    void (^done)(NSArray<NSData *> *, NSTimeInterval, NSError *) = self.done;
+    self.done = nil;
+    NSArray<NSData *> *frames = error == nil && self.pngFrames.count > 0
+        ? [self.pngFrames copy] : nil;
+    [LCNPPetActiveRenderers() removeObject:self];
+    if (done) {
+        done(frames, self.interval,
+             frames ? nil : (error ?: LCNPPetError(
+                 @"SVG 形象渲染失败，未安装。")));
+    }
+}
+
+- (void)startWithSVG:(NSString *)svg cycle:(NSTimeInterval)cycle {
+    self.pngFrames = [NSMutableArray array];
+    self.targetFrames = 24;
+    self.interval = cycle / (NSTimeInterval)self.targetFrames;
+    WKWebViewConfiguration *config = [[WKWebViewConfiguration alloc] init];
+    self.webView = [[WKWebView alloc]
+        initWithFrame:CGRectMake(-300, -300, 240, 240)
+        configuration:config];
+    self.webView.opaque = NO;
+    self.webView.backgroundColor = [UIColor clearColor];
+    self.webView.scrollView.scrollEnabled = NO;
+    self.webView.userInteractionEnabled = NO;
+    self.webView.navigationDelegate = self;
+    UIWindow *window = nil;
+    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+        if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+        for (UIWindow *candidate in [(UIWindowScene *)scene windows]) {
+            if (candidate.isKeyWindow) { window = candidate; break; }
+        }
+        if (window) break;
+    }
+    if (window == nil) {
+        [self finishWithError:LCNPPetError(@"当前无窗口，SVG 形象渲染失败。")];
+        return;
+    }
+    [window addSubview:self.webView];
+    NSString *html = [NSString stringWithFormat:
+        @"<html><head><meta name='viewport' content='width=240'>"
+         "<style>html,body{margin:0;padding:0;background:transparent}"
+         "svg{width:240px;height:240px;display:block}</style></head>"
+         "<body>%@</body></html>", svg];
+    [self.webView loadHTMLString:html baseURL:nil];
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                 (int64_t)(20 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        [weakSelf finishWithError:
+            LCNPPetError(@"SVG 形象渲染超时，未安装。")];
+    });
+}
+
+- (void)webView:(WKWebView *)webView
+    didFinishNavigation:(WKNavigation *)navigation {
+    // 等首帧动画跑起来再开始截图。
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                 (int64_t)(0.3 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        [weakSelf captureNext];
+    });
+}
+
+- (void)webView:(WKWebView *)webView
+    didFailNavigation:(WKNavigation *)navigation
+            withError:(NSError *)error {
+    [self finishWithError:LCNPPetError(@"SVG 形象加载失败，未安装。")];
+}
+
+- (void)captureNext {
+    if (self.finished) return;
+    if (self.pngFrames.count >= self.targetFrames) {
+        [self finishWithError:nil];
+        return;
+    }
+    WKSnapshotConfiguration *config = [[WKSnapshotConfiguration alloc] init];
+    config.rect = CGRectMake(0, 0, 240, 240);
+    config.snapshotWidth = @240;
+    __weak typeof(self) weakSelf = self;
+    [self.webView takeSnapshotWithConfiguration:config
+        completionHandler:^(UIImage *image, NSError *error) {
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (strongSelf == nil || strongSelf.finished) return;
+        NSData *png = image ? UIImagePNGRepresentation(image) : nil;
+        if (png.length == 0) {
+            [strongSelf finishWithError:
+                LCNPPetError(@"SVG 形象截图失败，未安装。")];
+            return;
+        }
+        [strongSelf.pngFrames addObject:png];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+            (int64_t)(strongSelf.interval * NSEC_PER_SEC)),
+            dispatch_get_main_queue(), ^{
+                [strongSelf captureNext];
+            });
+    }];
+}
+
+@end
+
+/// 从 SVG 的 CSS 里估动画周期：取最大 animation 时长，
+/// 夹在 2~4 秒（呼吸/眨眼类待机动画都在这个量级）。
+static NSTimeInterval LCNPPetSVGCycle(NSString *svg) {
+    NSRegularExpression *regex = [NSRegularExpression
+        regularExpressionWithPattern:@"([0-9]+(?:\\.[0-9]+)?)s\\b"
+        options:0 error:NULL];
+    double best = 0;
+    for (NSTextCheckingResult *match in
+         [regex matchesInString:svg options:0
+                          range:NSMakeRange(0, svg.length)]) {
+        double value = [[svg substringWithRange:
+            [match rangeAtIndex:1]] doubleValue];
+        if (value > best && value <= 10.0) best = value;
+    }
+    if (best < 2.0) best = 3.2;
+    return MIN(best, 4.0);
+}
+
+static void LCNPPetRenderSVG(NSData *svgData,
+    void (^done)(NSArray<NSData *> *_Nullable, NSTimeInterval,
+                 NSError *_Nullable)) {
+    NSString *svg = [[NSString alloc] initWithData:svgData
+                                          encoding:NSUTF8StringEncoding];
+    if (svg.length == 0 ||
+        [svg rangeOfString:@"<svg"].location == NSNotFound) {
+        done(nil, 0, LCNPPetError(@"SVG 形象文件损坏，未安装。"));
+        return;
+    }
+    // 去掉脚本标签，只渲染图形与 CSS 动画。
+    NSRegularExpression *script = [NSRegularExpression
+        regularExpressionWithPattern:@"<script[\\s\\S]*?</script>"
+        options:NSRegularExpressionCaseInsensitive error:NULL];
+    svg = [script stringByReplacingMatchesInString:svg options:0
+        range:NSMakeRange(0, svg.length) withTemplate:@""];
+    LCNPPetSVGRenderer *renderer = [[LCNPPetSVGRenderer alloc] init];
+    renderer.done = done;
+    [LCNPPetActiveRenderers() addObject:renderer];
+    [renderer startWithSVG:svg cycle:LCNPPetSVGCycle(svg)];
+}
+
+/// PNG 帧序列落盘（SVG 渲染产物），meta 记帧数与帧间隔。
+static BOOL LCNPPetInstallFrames(NSString *key, NSString *name,
+                                 NSString *source,
+                                 NSArray<NSData *> *pngFrames,
+                                 NSTimeInterval delay,
+                                 NSError **error) {
+    NSString *root = LCNPPetRootDirectory();
+    if (root.length == 0 || pngFrames.count == 0) {
+        if (error) *error = LCNPPetError(@"形象数据为空。");
+        return NO;
+    }
+    NSFileManager *fm = [NSFileManager defaultManager];
+    [fm createDirectoryAtPath:root withIntermediateDirectories:YES
+                   attributes:nil error:NULL];
+    NSString *staging = [root stringByAppendingPathComponent:
+        [NSString stringWithFormat:@".staging-%@", NSUUID.UUID.UUIDString]];
+    [fm createDirectoryAtPath:staging withIntermediateDirectories:YES
+                   attributes:nil error:NULL];
+    BOOL ok = YES;
+    for (NSUInteger i = 0; i < pngFrames.count && ok; i++) {
+        NSString *path = [staging stringByAppendingPathComponent:
+            [NSString stringWithFormat:@"frame-%02lu.png",
+                (unsigned long)i]];
+        ok = [pngFrames[i] writeToFile:path atomically:YES] &&
+            [UIImage imageWithContentsOfFile:path] != nil;
+    }
+    if (ok) {
+        NSDictionary *meta = @{@"name": name ?: @"", @"source": source,
+            @"asset": @"frame-00.png", @"frames": @(pngFrames.count),
+            @"delay": @(delay)};
         NSData *metaData = [NSJSONSerialization dataWithJSONObject:meta
                                                            options:0
                                                              error:NULL];
@@ -692,17 +937,61 @@ static void LCNPPetInstallClawd(NSDictionary *entry,
                 ? theme[@"states"] : nil;
             id idle = [states isKindOfClass:[NSDictionary class]]
                 ? states[@"idle"] : nil;
-            NSString *idleFile = nil;
-            if ([idle isKindOfClass:[NSString class]]) idleFile = idle;
-            if ([idle isKindOfClass:[NSArray class]] &&
-                [idle firstObject] != nil &&
-                [[idle firstObject] isKindOfClass:[NSString class]]) {
-                idleFile = [idle firstObject];
+            // 候选：states.idle 全部 + idleAnimations 文件。
+            // 目录实测 idle 有 apng/动态 webp/svg 三种：优先
+            // ImageIO 可解的（克码人生 idle 是 svg 但待机动画
+            // 有 apng），只有 svg 才走 WebKit 渲染帧序列。
+            NSMutableArray<NSString *> *candidates =
+                [NSMutableArray array];
+            if ([idle isKindOfClass:[NSString class]]) {
+                [candidates addObject:idle];
+            } else if ([idle isKindOfClass:[NSArray class]]) {
+                for (id file in idle) {
+                    if ([file isKindOfClass:[NSString class]]) {
+                        [candidates addObject:file];
+                    }
+                }
             }
-            if (idleFile.length == 0 ||
-                [idleFile.pathExtension.lowercaseString
-                    isEqualToString:@"svg"]) {
-                done(LCNPPetError(@"该形象的待机动画格式暂不支持。"));
+            id idleAnimations = [theme isKindOfClass:[NSDictionary class]]
+                ? theme[@"idleAnimations"] : nil;
+            if ([idleAnimations isKindOfClass:[NSArray class]]) {
+                for (id item in idleAnimations) {
+                    id file = [item isKindOfClass:[NSDictionary class]]
+                        ? item[@"file"] : nil;
+                    if ([file isKindOfClass:[NSString class]]) {
+                        [candidates addObject:file];
+                    }
+                }
+            }
+            NSSet<NSString *> *decodable = [NSSet setWithObjects:
+                @"apng", @"webp", @"gif", @"png", @"jpg", @"jpeg", nil];
+            NSString *idleFile = nil;
+            NSString *svgFile = nil;
+            for (NSString *file in candidates) {
+                NSString *ext = file.pathExtension.lowercaseString;
+                if (idleFile == nil && [decodable containsObject:ext]) {
+                    idleFile = file;
+                }
+                if (svgFile == nil && [ext isEqualToString:@"svg"]) {
+                    svgFile = file;
+                }
+            }
+            BOOL useSVG = idleFile == nil && svgFile != nil;
+            if (useSVG) idleFile = svgFile;
+            [LCNPLog breadcrumb:[NSString stringWithFormat:
+                @"Clawd 下载 %@ idle=%@ 格式=%@",
+                entry[@"name"] ?: entry[@"id"] ?: @"?",
+                idleFile ?: @"无",
+                idleFile.pathExtension.lowercaseString ?: @"无"]];
+            if (idleFile.length == 0) {
+                NSString *ext = candidates.firstObject
+                    .pathExtension.lowercaseString;
+                [LCNPLog breadcrumb:[NSString stringWithFormat:
+                    @"Clawd 下载失败 %@ 格式不支持 %@",
+                    entry[@"name"] ?: @"?", ext ?: @"无"]];
+                done(LCNPPetError([NSString stringWithFormat:
+                    @"该形象的待机动画格式（%@）暂不支持。",
+                    ext.length > 0 ? ext : @"未知"]));
                 return;
             }
             NSDictionary *idleEntry = LCNPPetZipFind(entries,
@@ -713,14 +1002,75 @@ static void LCNPPetInstallClawd(NSDictionary *entry,
             }
             void (^withAsset)(NSData *, NSError *) =
                 ^(NSData *asset, NSError *assetError) {
-                if (asset.length == 0) { done(assetError); return; }
+                if (asset.length == 0) {
+                    [LCNPLog breadcrumb:[NSString stringWithFormat:
+                        @"Clawd 下载失败 %@ %@",
+                        entry[@"name"] ?: @"?",
+                        assetError.localizedDescription ?: @"数据为空"]];
+                    done(assetError);
+                    return;
+                }
+                if (useSVG) {
+                    LCNPPetRenderSVG(asset,
+                        ^(NSArray<NSData *> *pngFrames,
+                          NSTimeInterval delay, NSError *renderError) {
+                        if (pngFrames.count == 0) {
+                            [LCNPLog breadcrumb:[NSString
+                                stringWithFormat:
+                                @"Clawd 下载失败 %@ SVG 渲染 %@",
+                                entry[@"name"] ?: @"?",
+                                renderError.localizedDescription
+                                    ?: @"无帧"]];
+                            done(renderError);
+                            return;
+                        }
+                        dispatch_async(dispatch_get_global_queue(
+                            QOS_CLASS_USER_INITIATED, 0), ^{
+                            NSError *installError = nil;
+                            BOOL ok = LCNPPetInstallFrames(entry[@"key"],
+                                entry[@"name"], @"clawd", pngFrames, delay,
+                                &installError);
+                            dispatch_async(dispatch_get_main_queue(), ^{
+                                [LCNPLog breadcrumb:[NSString
+                                    stringWithFormat:ok
+                                    ? @"Clawd 下载成功 %@ SVG 渲染 %lu帧"
+                                    : @"Clawd 下载失败 %@ %@",
+                                    entry[@"name"] ?: @"?",
+                                    ok ? (unsigned long)pngFrames.count
+                                       : 0,
+                                    installError.localizedDescription
+                                        ?: @""]];
+                                done(ok ? nil : installError);
+                            });
+                        });
+                    });
+                    return;
+                }
                 dispatch_async(dispatch_get_global_queue(
                     QOS_CLASS_USER_INITIATED, 0), ^{
                     NSError *installError = nil;
                     BOOL ok = LCNPPetInstall(entry[@"key"], entry[@"name"],
                         @"clawd", idleFile.lastPathComponent, asset,
                         &installError);
+                    NSUInteger frameCount = 0;
+                    if (ok) {
+                        CGImageSourceRef source =
+                            CGImageSourceCreateWithData(
+                                (__bridge CFDataRef)asset, NULL);
+                        if (source) {
+                            frameCount = CGImageSourceGetCount(source);
+                            CFRelease(source);
+                        }
+                    }
                     dispatch_async(dispatch_get_main_queue(), ^{
+                        [LCNPLog breadcrumb:[NSString stringWithFormat:ok
+                            ? @"Clawd 下载成功 %@ %@ %lu帧"
+                            : @"Clawd 下载失败 %@ %@",
+                            entry[@"name"] ?: @"?",
+                            ok ? idleFile.pathExtension.lowercaseString
+                               : (installError.localizedDescription
+                                      ?: @"校验失败"),
+                            (unsigned long)frameCount]];
                         done(ok ? nil : installError);
                     });
                 });
@@ -743,9 +1093,136 @@ static void LCNPPetInstallClawd(NSDictionary *entry,
     });
 }
 
+
+#pragma mark - 自定义形象
+
+/// 本地自定义形象列表：扫 pets/custom-* 的 meta。
+static NSArray<NSDictionary *> *LCNPPetCustomEntries(void) {
+    NSString *root = LCNPPetRootDirectory();
+    NSArray<NSString *> *dirs = root.length > 0
+        ? [[NSFileManager defaultManager]
+            contentsOfDirectoryAtPath:root error:NULL] : nil;
+    NSMutableArray<NSDictionary *> *entries = [NSMutableArray array];
+    for (NSString *dir in dirs) {
+        if (![dir hasPrefix:@"custom-"]) continue;
+        NSDictionary *meta = LCNPPetMetaForKey(dir);
+        NSString *name = meta[@"name"];
+        if (![name isKindOfClass:[NSString class]] || name.length == 0) {
+            continue;
+        }
+        [entries addObject:@{@"id": dir, @"name": name, @"key": dir,
+                             @"detail": @"自定义", @"custom": @YES,
+                             @"preview": @"", @"codex": @NO}];
+    }
+    [entries sortUsingComparator:^NSComparisonResult(
+        NSDictionary *a, NSDictionary *b) {
+        return [a[@"name"] compare:b[@"name"]];
+    }];
+    return entries;
+}
+
+/// 自定义数据安装：静态图/GIF/APNG/WebP 走 ImageIO 帧解码
+/// （静态图 1 帧静止显示），SVG 走渲染帧序列，zip 抽
+/// 第一个图片文件。大小上限 32MB。
+static void LCNPPetInstallCustomData(NSData *data, NSString *name,
+                                     NSString *extHint,
+                                     void (^done)(NSString *_Nullable key,
+                                                  NSError *_Nullable)) {
+    if (data.length == 0 || data.length > 32 * 1024 * 1024) {
+        done(nil, LCNPPetError(@"图片为空或超过 32 MB，未导入。"));
+        return;
+    }
+    NSString *key = [@"custom-" stringByAppendingString:
+        [[NSUUID.UUID.UUIDString lowercaseString]
+            stringByReplacingOccurrencesOfString:@"-" withString:@""]];
+    NSString *ext = extHint.lowercaseString ?: @"";
+    // zip：抽第一个图片条目（svg 优先动画格式在后）。
+    if (data.length > 4 && memcmp(data.bytes, "PK\x03\x04", 4) == 0) {
+        NSArray *entries = LCNPPetZipEntries(data);
+        NSDictionary *picked = nil;
+        for (NSString *want in @[@"apng", @"gif", @"webp", @"png",
+                                 @"jpg", @"jpeg", @"svg"]) {
+            for (NSDictionary *entry in entries) {
+                if ([entry[@"name"].pathExtension.lowercaseString
+                        isEqualToString:want]) { picked = entry; break; }
+            }
+            if (picked) break;
+        }
+        NSData *inner = picked ? LCNPPetZipExtract(data, picked) : nil;
+        if (inner.length == 0) {
+            [LCNPLog breadcrumb:@"自定义导入失败 zip 内无图片"];
+            done(nil, LCNPPetError(@"压缩包里没有可用的图片，未导入。"));
+            return;
+        }
+        data = inner;
+        ext = picked[@"name"].pathExtension.lowercaseString;
+    }
+    BOOL isSVG = [ext isEqualToString:@"svg"] ||
+        (data.length > 0 &&
+         [[[NSString alloc] initWithData:
+            [data subdataWithRange:NSMakeRange(0, MIN(data.length, 512))]
+            encoding:NSUTF8StringEncoding]
+            rangeOfString:@"<svg"].location != NSNotFound);
+    if (isSVG) {
+        LCNPPetRenderSVG(data, ^(NSArray<NSData *> *pngFrames,
+                                 NSTimeInterval delay,
+                                 NSError *renderError) {
+            if (pngFrames.count == 0) {
+                [LCNPLog breadcrumb:[NSString stringWithFormat:
+                    @"自定义导入失败 SVG %@",
+                    renderError.localizedDescription ?: @"无帧"]];
+                done(nil, renderError);
+                return;
+            }
+            dispatch_async(dispatch_get_global_queue(
+                QOS_CLASS_USER_INITIATED, 0), ^{
+                NSError *installError = nil;
+                BOOL ok = LCNPPetInstallFrames(key, name, @"custom",
+                                               pngFrames, delay,
+                                               &installError);
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    [LCNPLog breadcrumb:[NSString stringWithFormat:ok
+                        ? @"自定义导入成功 %@ SVG %lu帧"
+                        : @"自定义导入失败 %@",
+                        name ?: @"?",
+                        ok ? (unsigned long)pngFrames.count : 0]];
+                    done(ok ? key : nil, ok ? nil : installError);
+                });
+            });
+        });
+        return;
+    }
+    if (ext.length == 0) ext = @"png";
+    NSString *assetName = [@"custom." stringByAppendingString:ext];
+    dispatch_async(dispatch_get_global_queue(
+        QOS_CLASS_USER_INITIATED, 0), ^{
+        NSError *installError = nil;
+        BOOL ok = LCNPPetInstall(key, name, @"custom", assetName, data,
+                                 &installError);
+        NSUInteger frameCount = 0;
+        if (ok) {
+            CGImageSourceRef source = CGImageSourceCreateWithData(
+                (__bridge CFDataRef)data, NULL);
+            if (source) {
+                frameCount = CGImageSourceGetCount(source);
+                CFRelease(source);
+            }
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [LCNPLog breadcrumb:[NSString stringWithFormat:ok
+                ? @"自定义导入成功 %@ %@ %lu帧"
+                : @"自定义导入失败 %@ %@",
+                name ?: @"?", ext, (unsigned long)frameCount]];
+            done(ok ? key : nil, ok ? nil
+                : LCNPPetError(@"图片格式不支持或损坏，未导入。"));
+        });
+    });
+}
+
 #pragma mark - 商店页
 
-@interface LCNPPetStoreViewController () <UISearchBarDelegate>
+@interface LCNPPetStoreViewController () <UISearchBarDelegate,
+    PHPickerViewControllerDelegate, UIDocumentPickerDelegate>
 @property (nonatomic, strong) UISegmentedControl *sourceSegment;
 @property (nonatomic, strong) UISearchBar *searchBar;
 @property (nonatomic, strong) NSArray<NSDictionary *> *codexEntries;
@@ -783,7 +1260,7 @@ static void LCNPPetInstallClawd(NSDictionary *entry,
     UIView *header = [[UIView alloc] initWithFrame:
         CGRectMake(0, 0, 0, 104)];
     self.sourceSegment = [[UISegmentedControl alloc]
-        initWithItems:@[@"Codex Pets", @"Clawd 官方"]];
+        initWithItems:@[@"Codex Pets", @"Clawd 官方", @"自定义"]];
     self.sourceSegment.selectedSegmentIndex = 0;
     self.sourceSegment.translatesAutoresizingMaskIntoConstraints = NO;
     [self.sourceSegment addTarget:self
@@ -822,12 +1299,17 @@ static void LCNPPetInstallClawd(NSDictionary *entry,
     return self.sourceSegment.selectedSegmentIndex == 0;
 }
 
+- (BOOL)isCustomTab {
+    return self.sourceSegment.selectedSegmentIndex == 2;
+}
+
 - (NSArray<NSDictionary *> *)visibleEntries {
     NSString *query = [self.searchBar.text
         stringByTrimmingCharactersInSet:
             [NSCharacterSet whitespaceCharacterSet]] ?: @"";
-    NSArray<NSDictionary *> *raw = [self isCodexTab]
-        ? self.codexEntries : self.clawdEntries;
+    NSArray<NSDictionary *> *raw = [self isCustomTab]
+        ? LCNPPetCustomEntries()
+        : [self isCodexTab] ? self.codexEntries : self.clawdEntries;
     if (query.length == 0 || [self isCodexTab]) return raw;
     NSMutableArray *filtered = [NSMutableArray array];
     for (NSDictionary *entry in raw) {
@@ -842,17 +1324,21 @@ static void LCNPPetInstallClawd(NSDictionary *entry,
 }
 
 - (BOOL)currentLoading {
+    if ([self isCustomTab]) return NO;
     return [self isCodexTab] ? self.codexLoading : self.clawdLoading;
 }
 
 - (NSString *)currentStatus {
+    if ([self isCustomTab]) return nil;
     return [self isCodexTab] ? self.codexStatus : self.clawdStatus;
 }
 
 - (void)sourceChanged {
-    [LCNPLog breadcrumb:[self isCodexTab]
-        ? @"宠物商店切到 Codex Pets" : @"宠物商店切到 Clawd 官方"];
+    [LCNPLog breadcrumb:[self isCustomTab] ? @"宠物商店切到自定义"
+        : [self isCodexTab] ? @"宠物商店切到 Codex Pets"
+        : @"宠物商店切到 Clawd 官方"];
     [self.tableView reloadData];
+    if ([self isCustomTab]) return;
     // 已缓存列表直接显示；没缓存且没在途才拉（失败后切回
     // 该源也会重拉，手动刷新同理，不自动无限重试）。
     if ([self isCodexTab]) {
@@ -881,6 +1367,7 @@ static void LCNPPetInstallClawd(NSDictionary *entry,
 }
 
 - (void)refreshCatalog {
+    if ([self isCustomTab]) { [self.tableView reloadData]; return; }
     [LCNPLog breadcrumb:[self isCodexTab]
         ? @"宠物商店手动刷新 Codex Pets" : @"宠物商店手动刷新 Clawd 官方"];
     if ([self isCodexTab]) {
@@ -1086,12 +1573,17 @@ static void LCNPPetInstallClawd(NSDictionary *entry,
 
 - (NSString *)tableView:(UITableView *)tableView
     titleForHeaderInSection:(NSInteger)section {
-    return section == 0 ? @"当前形象" : @"免费下载";
+    return section == 0 ? @"当前形象"
+        : [self isCustomTab] ? @"自定义形象" : @"免费下载";
 }
 
 - (NSString *)tableView:(UITableView *)tableView
     titleForFooterInSection:(NSInteger)section {
     if (section != 1) return nil;
+    if ([self isCustomTab]) {
+        return @"从相册、文件或地址导入图片，静态图静止显示，"
+                "GIF/APNG 按帧播放；左滑可删除。";
+    }
     if ([self currentStatus].length > 0) return [self currentStatus];
     return @"点宠物下载并换上，左滑可删除已下载形象；手势与原悬浮球一致。";
 }
@@ -1100,6 +1592,7 @@ static void LCNPPetInstallClawd(NSDictionary *entry,
     numberOfRowsInSection:(NSInteger)section {
     if (section == 0) return 1;
     NSInteger count = (NSInteger)[self visibleEntries].count;
+    if ([self isCustomTab]) return count + 1; // 导入行
     if ([self isCodexTab] && self.codexPage > 0 &&
         self.codexPage < self.codexTotalPages) {
         count += 1; // 加载更多
@@ -1157,7 +1650,16 @@ static void LCNPPetInstallClawd(NSDictionary *entry,
         return cell;
     }
     NSArray<NSDictionary *> *entries = [self visibleEntries];
-    if (indexPath.row >= (NSInteger)entries.count) {
+    if ([self isCustomTab] && indexPath.row == 0) {
+        cell.textLabel.text = @"导入自定义形象";
+        cell.detailTextLabel.text = @"相册 / 文件 / 地址，支持静态图与 GIF/APNG";
+        cell.imageView.image = [UIImage systemImageNamed:@"plus.circle.fill"];
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        return cell;
+    }
+    NSInteger entryRow = [self isCustomTab] ? indexPath.row - 1
+                                            : indexPath.row;
+    if (entryRow >= (NSInteger)entries.count) {
         BOOL loadMore = [self isCodexTab] && entries.count > 0 &&
             self.codexPage < self.codexTotalPages;
         cell.textLabel.text = loadMore ? @"加载更多"
@@ -1169,7 +1671,7 @@ static void LCNPPetInstallClawd(NSDictionary *entry,
             : UITableViewCellSelectionStyleNone;
         return cell;
     }
-    NSDictionary *entry = entries[indexPath.row];
+    NSDictionary *entry = entries[entryRow];
     NSString *key = entry[@"key"];
     BOOL selected = [LCNPPetSelectedKey() isEqualToString:key];
     BOOL installed = LCNPPetIsInstalled(key);
@@ -1180,9 +1682,22 @@ static void LCNPPetInstallClawd(NSDictionary *entry,
         : installed ? @"已下载，点按换上"
         : entry[@"detail"];
     UIImage *preview = self.previewCache[key];
+    if (preview == nil && [entry[@"custom"] boolValue]) {
+        NSDictionary *meta = LCNPPetMetaForKey(key);
+        NSString *asset = meta[@"asset"];
+        if ([asset isKindOfClass:[NSString class]]) {
+            preview = [UIImage imageWithContentsOfFile:
+                [LCNPPetDirectoryForKey(key)
+                    stringByAppendingPathComponent:
+                        asset.lastPathComponent]];
+            if (preview) self.previewCache[key] = preview;
+        }
+    }
     cell.imageView.image = preview ?:
         [UIImage systemImageNamed:@"pawprint.fill"];
-    if (preview == nil) [self loadPreviewForEntry:entry];
+    if (preview == nil && ![entry[@"custom"] boolValue]) {
+        [self loadPreviewForEntry:entry];
+    }
     if (downloading) {
         UIActivityIndicatorView *spinner = [[UIActivityIndicatorView alloc]
             initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
@@ -1204,8 +1719,14 @@ static void LCNPPetInstallClawd(NSDictionary *entry,
         }
         return;
     }
+    if ([self isCustomTab] && indexPath.row == 0) {
+        [self showCustomImportMenu];
+        return;
+    }
     NSArray<NSDictionary *> *entries = [self visibleEntries];
-    if (indexPath.row >= (NSInteger)entries.count) {
+    NSInteger entryRow = [self isCustomTab] ? indexPath.row - 1
+                                            : indexPath.row;
+    if (entryRow >= (NSInteger)entries.count) {
         if ([self isCodexTab] && !self.codexLoading &&
             self.codexPage < self.codexTotalPages) {
             [self loadCodexPage:self.codexPage + 1];
@@ -1213,7 +1734,7 @@ static void LCNPPetInstallClawd(NSDictionary *entry,
         return;
     }
     if (self.downloadingKey.length > 0) return;
-    NSDictionary *entry = entries[indexPath.row];
+    NSDictionary *entry = entries[entryRow];
     NSString *key = entry[@"key"];
     if (LCNPPetIsInstalled(key)) {
         LCNPPetSetSelected(key, entry[@"name"]);
@@ -1252,8 +1773,10 @@ static void LCNPPetInstallClawd(NSDictionary *entry,
     canEditRowAtIndexPath:(NSIndexPath *)indexPath {
     if (indexPath.section != 1) return NO;
     NSArray<NSDictionary *> *entries = [self visibleEntries];
-    if (indexPath.row >= (NSInteger)entries.count) return NO;
-    return LCNPPetIsInstalled(entries[indexPath.row][@"key"]);
+    NSInteger entryRow = [self isCustomTab] ? indexPath.row - 1
+                                            : indexPath.row;
+    if (entryRow < 0 || entryRow >= (NSInteger)entries.count) return NO;
+    return LCNPPetIsInstalled(entries[entryRow][@"key"]);
 }
 
 - (void)tableView:(UITableView *)tableView
@@ -1261,8 +1784,10 @@ static void LCNPPetInstallClawd(NSDictionary *entry,
      forRowAtIndexPath:(NSIndexPath *)indexPath {
     if (editingStyle != UITableViewCellEditingStyleDelete) return;
     NSArray<NSDictionary *> *entries = [self visibleEntries];
-    if (indexPath.row >= (NSInteger)entries.count) return;
-    NSDictionary *entry = entries[indexPath.row];
+    NSInteger entryRow = [self isCustomTab] ? indexPath.row - 1
+                                            : indexPath.row;
+    if (entryRow < 0 || entryRow >= (NSInteger)entries.count) return;
+    NSDictionary *entry = entries[entryRow];
     NSString *key = entry[@"key"];
     [[NSFileManager defaultManager]
         removeItemAtPath:LCNPPetDirectoryForKey(key) error:NULL];
@@ -1270,6 +1795,188 @@ static void LCNPPetInstallClawd(NSDictionary *entry,
         LCNPPetSetSelected(nil, nil);
     }
     [tableView reloadData];
+}
+
+
+#pragma mark 自定义导入
+
+- (void)showCustomImportMenu {
+    UIAlertController *sheet = [UIAlertController
+        alertControllerWithTitle:@"导入自定义形象" message:nil
+        preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak typeof(self) weakSelf = self;
+    [sheet addAction:[UIAlertAction actionWithTitle:@"从相册导入"
+        style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        PHPickerConfiguration *config = [[PHPickerConfiguration alloc] init];
+        config.selectionLimit = 1;
+        config.filter = [PHPickerFilter imagesFilter];
+        config.preferredAssetRepresentationMode =
+            PHPickerConfigurationAssetRepresentationModeCompatible;
+        PHPickerViewController *picker =
+            [[PHPickerViewController alloc] initWithConfiguration:config];
+        picker.delegate = weakSelf;
+        [weakSelf presentViewController:picker animated:YES completion:nil];
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"从文件导入"
+        style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        NSMutableArray<UTType *> *types = [NSMutableArray arrayWithObjects:
+            UTTypeImage, UTTypeGIF, UTTypeZIP, nil];
+        UTType *svg = [UTType typeWithIdentifier:@"public.svg-image"];
+        if (svg) [types addObject:svg];
+        UIDocumentPickerViewController *picker =
+            [[UIDocumentPickerViewController alloc]
+                initForOpeningContentTypes:types asCopy:YES];
+        picker.delegate = weakSelf;
+        picker.allowsMultipleSelection = NO;
+        [weakSelf presentViewController:picker animated:YES completion:nil];
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"从地址导入"
+        style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        [weakSelf promptCustomURL];
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:@"取消"
+        style:UIAlertActionStyleCancel handler:nil]];
+    sheet.popoverPresentationController.sourceView = self.tableView;
+    sheet.popoverPresentationController.sourceRect =
+        [self.tableView rectForRowAtIndexPath:
+            [NSIndexPath indexPathForRow:0 inSection:1]];
+    [self presentViewController:sheet animated:YES completion:nil];
+}
+
+- (void)promptCustomURL {
+    UIAlertController *alert = [UIAlertController
+        alertControllerWithTitle:@"自定义形象地址"
+        message:@"粘贴图片或 zip 的 HTTPS 地址"
+        preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
+        field.placeholder = @"https://example.com/pet.gif";
+        field.keyboardType = UIKeyboardTypeURL;
+        field.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    }];
+    __weak typeof(self) weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消"
+        style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"导入"
+        style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        NSString *text = [alert.textFields.firstObject.text
+            stringByTrimmingCharactersInSet:
+                [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        NSURL *url = [NSURL URLWithString:text ?: @""];
+        if (![url.scheme.lowercaseString isEqualToString:@"https"] ||
+            url.host.length == 0 || url.user || url.password) {
+            [weakSelf showPetError:@"请输入有效的 HTTPS 地址。"];
+            return;
+        }
+        [LCNPLog breadcrumb:@"自定义地址导入开始"];
+        LCNPPetFetchData(text, 60.0, nil,
+            ^(NSData *data, NSError *error) {
+            if (data.length == 0) {
+                [LCNPLog breadcrumb:[NSString stringWithFormat:
+                    @"自定义地址导入失败 %@",
+                    error.localizedDescription ?: @"无数据"]];
+                [weakSelf showPetError:
+                    error.localizedDescription ?: @"下载失败。"];
+                return;
+            }
+            NSString *fileName = url.lastPathComponent;
+            [weakSelf promptCustomNameWithData:data
+                ext:fileName.pathExtension
+                defaultName:fileName.stringByDeletingPathExtension];
+        });
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)showPetError:(NSString *)message {
+    UIAlertController *alert = [UIAlertController
+        alertControllerWithTitle:@"导入失败" message:message
+        preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"知道了"
+        style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)promptCustomNameWithData:(NSData *)data
+                             ext:(NSString *)ext
+                     defaultName:(NSString *)defaultName {
+    UIAlertController *alert = [UIAlertController
+        alertControllerWithTitle:@"给形象起个名字" message:nil
+        preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
+        field.placeholder = @"自定义形象";
+        field.text = defaultName.length > 0 ? defaultName : @"";
+    }];
+    __weak typeof(self) weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消"
+        style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"导入并换上"
+        style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        NSString *name = [alert.textFields.firstObject.text
+            stringByTrimmingCharactersInSet:
+                [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (name.length == 0) name = @"自定义形象";
+        LCNPPetInstallCustomData(data, name, ext,
+            ^(NSString *key, NSError *error) {
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            if (strongSelf == nil) return;
+            if (key.length > 0) {
+                LCNPPetSetSelected(key, name);
+            } else {
+                [strongSelf showPetError:
+                    error.localizedDescription ?: @"导入失败。"];
+            }
+            [strongSelf.tableView reloadData];
+        });
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)picker:(PHPickerViewController *)picker
+    didFinishPicking:(NSArray<PHPickerResult *> *)results {
+    NSItemProvider *provider = results.firstObject.itemProvider;
+    [picker dismissViewControllerAnimated:YES completion:nil];
+    if (provider == nil) return;
+    __weak typeof(self) weakSelf = self;
+    // GIF/APNG 拿原始数据保动画，静态图同理。
+    NSString *type = [provider
+        hasItemConformingToTypeIdentifier:UTTypeGIF.identifier]
+        ? UTTypeGIF.identifier : UTTypeImage.identifier;
+    [provider loadDataRepresentationForTypeIdentifier:type
+        completionHandler:^(NSData *data, NSError *error) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (data.length == 0) {
+                [weakSelf showPetError:@"没有读到所选图片。"];
+                return;
+            }
+            NSString *ext = [type isEqualToString:UTTypeGIF.identifier]
+                ? @"gif" : @"";
+            [weakSelf promptCustomNameWithData:data ext:ext
+                                   defaultName:@""];
+        });
+    }];
+}
+
+- (void)documentPicker:(UIDocumentPickerViewController *)controller
+    didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
+    NSURL *url = urls.firstObject;
+    if (url == nil) return;
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(
+        QOS_CLASS_USER_INITIATED, 0), ^{
+        BOOL scoped = [url startAccessingSecurityScopedResource];
+        NSData *data = [NSData dataWithContentsOfURL:url];
+        if (scoped) [url stopAccessingSecurityScopedResource];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (data.length == 0) {
+                [weakSelf showPetError:@"没有读到所选文件。"];
+                return;
+            }
+            [weakSelf promptCustomNameWithData:data
+                ext:url.pathExtension
+                defaultName:url.lastPathComponent
+                    .stringByDeletingPathExtension];
+        });
+    });
 }
 
 @end

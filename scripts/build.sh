@@ -58,6 +58,7 @@ build() {
     -framework AVKit \
     -framework ImageIO \
     -framework PhotosUI \
+    -framework WebKit \
     -lz \
     -I Sources \
     "${sources[@]}" \
