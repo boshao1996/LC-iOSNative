@@ -18,6 +18,7 @@
 
 #import "LCNPPet.h"
 #import "LCNPCommon.h"
+#import "LCNPLog.h"
 #import <ImageIO/ImageIO.h>
 #import <zlib.h>
 #import <string.h>
@@ -767,6 +768,7 @@ static void LCNPPetInstallClawd(NSDictionary *entry,
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @"宠物商店";
+    [LCNPLog breadcrumb:@"打开宠物商店"];
     self.previewCache = [NSMutableDictionary dictionary];
     self.previewLoading = [NSMutableSet set];
     self.codexEntries = @[];
@@ -875,6 +877,8 @@ static void LCNPPetInstallClawd(NSDictionary *entry,
 
 - (void)loadCodexPage:(NSInteger)page {
     if (self.loading) return;
+    [LCNPLog breadcrumb:[NSString stringWithFormat:
+        @"Codex 目录加载 第%ld页", (long)page]];
     [self setLoading:YES status:@"正在加载 Codex Pets…"];
     NSString *query = [self.searchBar.text
         stringByTrimmingCharactersInSet:
@@ -900,10 +904,12 @@ static void LCNPPetInstallClawd(NSDictionary *entry,
             __strong typeof(weakSelf) strongSelf = weakSelf;
             if (strongSelf == nil) return;
             if (data.length == 0) {
+                [LCNPLog breadcrumb:@"Codex 目录加载失败"];
                 [strongSelf setLoading:NO
                     status:error.localizedDescription ?: @"加载失败，点右上角刷新重试。"];
                 return;
             }
+            [LCNPLog breadcrumb:@"Codex 目录回调到达"];
             NSDictionary *json = [NSJSONSerialization
                 JSONObjectWithData:data options:0 error:NULL];
             NSMutableArray *entries = [NSMutableArray
@@ -957,6 +963,7 @@ static void LCNPPetInstallClawd(NSDictionary *entry,
 
 - (void)loadClawdCatalog {
     if (self.loading) return;
+    [LCNPLog breadcrumb:@"Clawd 目录加载"];
     [self setLoading:YES status:@"正在加载 Clawd 官方…"];
     __weak typeof(self) weakSelf = self;
     LCNPPetFetchData(LCNPPetClawdCatalog, 25.0,

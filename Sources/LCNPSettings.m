@@ -4,6 +4,7 @@
 // SF Symbols），不照抄 LC 界面。全部防御性：读不到 LC 数据给中文空状态，绝不闪退。
 
 #import "LCNPSettings.h"
+#import "LCNPLog.h"
 #import "LCNPDesktop.h"
 #import "LCNPFloatingBall.h"
 #import "LCNPPet.h"
@@ -3916,6 +3917,12 @@ titleForFooterInSection:(NSInteger)section {
                     [UIColor systemBlueColor]),
                 @"当前版本", [@"v" stringByAppendingString:LCNPVersion]);
             cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        } else if ([kind isEqualToString:@"log"]) {
+            LCNPConfigureNativeCell(cell,
+                LCNPSymbolSquareImage(@"doc.text.magnifyingglass",
+                    [UIColor systemGrayColor]),
+                @"日志", @"闪退与运行日志，可复制分享检查");
+            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         } else if ([kind isEqualToString:@"sanheyi"]) {
             LCNPConfigureNativeCell(cell,
                 LCNPSymbolSquareImage(@"link", [UIColor systemPurpleColor]),
@@ -4255,6 +4262,11 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
                 [self presentRestorePreviousVersion];
             } else if ([kind isEqualToString:@"notes"]) {
                 [self presentFullUpdateNotes];
+            } else if ([kind isEqualToString:@"log"]) {
+                LCNPLogListViewController *logList =
+                    [[LCNPLogListViewController alloc] init];
+                [self.navigationController pushViewController:logList
+                                                     animated:YES];
             } else if ([kind isEqualToString:@"repo"] ||
                        [kind isEqualToString:@"sanheyi"]) {
                 NSURL *url = [NSURL URLWithString:
@@ -4828,6 +4840,7 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
         [rows addObject:@"notes"];
     }
     [rows addObject:@"version"];
+    [rows addObject:@"log"];
     [rows addObject:@"repo"];
     [rows addObject:@"sanheyi"];
     return rows;
@@ -4845,6 +4858,8 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     // 发源版本通知让桌面图标与更新页立刻按新开关刷新显隐。
     [[NSNotificationCenter defaultCenter]
         postNotificationName:@"LCNPSourceVersionsUpdated" object:nil];
+    [LCNPLog breadcrumb:sender.isOn
+        ? @"开关 自动检查更新=开" : @"开关 自动检查更新=关"];
 }
 - (NSString *)skippedUpdateVersion {
     NSString *version = [[LCNPEnv pluginDefaults] stringForKey:
