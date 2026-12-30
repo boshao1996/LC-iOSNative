@@ -144,53 +144,217 @@ static NSArray<NSString *> *LCNPPetCandidateURLs(NSString *original) {
                  stringByAppendingString:encoded]];
 }
 
+/// 下载进度回调：stage 阶段文案，received 已收字节，
+/// total 总字节（-1 未知）。主线程调用。
+typedef void (^LCNPPetProgressBlock)(NSString *stage,
+                                     int64_t received, int64_t total);
+
+static NSError *LCNPPetCancelledError(void) {
+    return [NSError errorWithDomain:@"LCNPPet" code:2
+        userInfo:@{NSLocalizedDescriptionKey: @"已取消。"}];
+}
+static BOOL LCNPPetIsCancelled(NSError *error) {
+    return [error.domain isEqualToString:@"LCNPPet"] && error.code == 2;
+}
+
+/// 一次可取消、带真实进度的拉取（候选地址依次重试）。
+/// 用 delegate 数据任务收 didReceiveData 算已收字节，
+/// 总量取响应 expectedContentLength（未知为 -1）。
+@interface LCNPPetFetchOperation : NSObject <NSURLSessionDataDelegate>
+@property (nonatomic, strong) NSArray<NSString *> *candidates;
+@property (nonatomic, assign) NSTimeInterval timeout;
+@property (nonatomic, assign) int64_t rangeStart; // -1 = 整包
+@property (nonatomic, assign) NSUInteger rangeLength;
+@property (nonatomic, copy) NSString *stage;
+@property (nonatomic, copy) LCNPPetProgressBlock progress;
+@property (nonatomic, copy) BOOL (^validate)(NSData *data);
+@property (nonatomic, copy) void (^completion)(NSData *_Nullable data,
+                                               BOOL whole,
+                                               NSError *_Nullable error);
+@property (nonatomic, assign) NSUInteger index;
+@property (nonatomic, strong) NSURLSession *session;
+@property (nonatomic, strong) NSURLSessionDataTask *task;
+@property (nonatomic, strong) NSMutableData *buffer;
+@property (nonatomic, assign) NSInteger status;
+@property (nonatomic, assign) int64_t expected;
+@property (nonatomic, assign) BOOL cancelled;
+@property (nonatomic, assign) BOOL finished;
+- (void)start;
+- (void)cancel;
+@end
+
+@implementation LCNPPetFetchOperation
+
+- (void)start {
+    if (self.candidates.count == 0) {
+        [self finishWithData:nil whole:NO
+                       error:LCNPPetError(@"地址无效。")];
+        return;
+    }
+    [self attemptAtIndex:0];
+}
+
+- (void)attemptAtIndex:(NSUInteger)index {
+    self.index = index;
+    self.buffer = [NSMutableData data];
+    self.status = 0;
+    self.expected = -1;
+    if (self.progress) self.progress(self.stage, 0, -1);
+    NSMutableURLRequest *request = [NSMutableURLRequest
+        requestWithURL:[NSURL URLWithString:self.candidates[index]]];
+    request.timeoutInterval = self.timeout;
+    if (self.rangeStart >= 0) {
+        [request setValue:[NSString stringWithFormat:@"bytes=%lld-%lld",
+            self.rangeStart,
+            self.rangeStart + (int64_t)self.rangeLength - 1]
+            forHTTPHeaderField:@"Range"];
+    }
+    NSURLSessionConfiguration *config =
+        [NSURLSessionConfiguration defaultSessionConfiguration];
+    config.timeoutIntervalForRequest = self.timeout;
+    self.session = [NSURLSession sessionWithConfiguration:config
+        delegate:self delegateQueue:[NSOperationQueue mainQueue]];
+    self.task = [self.session dataTaskWithRequest:request];
+    [self.task resume];
+}
+
+- (void)cancel {
+    if (self.finished || self.cancelled) return;
+    self.cancelled = YES;
+    if (self.task != nil) {
+        [self.task cancel]; // didCompleteWithError 收尾
+    } else {
+        [self finishWithData:nil whole:NO
+                       error:LCNPPetCancelledError()];
+    }
+}
+
+- (void)finishWithData:(NSData *)data whole:(BOOL)whole
+                 error:(NSError *)error {
+    if (self.finished) return;
+    self.finished = YES;
+    [self.session invalidateAndCancel];
+    self.session = nil;
+    self.task = nil;
+    void (^completion)(NSData *, BOOL, NSError *) = self.completion;
+    self.completion = nil;
+    self.progress = nil;
+    self.validate = nil;
+    if (completion) completion(data, whole, error);
+}
+
+- (void)URLSession:(NSURLSession *)session
+          dataTask:(NSURLSessionDataTask *)dataTask
+didReceiveResponse:(NSURLResponse *)response
+ completionHandler:(void (^)(NSURLSessionResponseDisposition))handler {
+    self.status = [response isKindOfClass:[NSHTTPURLResponse class]]
+        ? [(NSHTTPURLResponse *)response statusCode] : 0;
+    self.expected = response.expectedContentLength;
+    if (self.progress) {
+        self.progress(self.stage, 0, self.expected);
+    }
+    handler(NSURLSessionResponseAllow);
+}
+
+- (void)URLSession:(NSURLSession *)session
+          dataTask:(NSURLSessionDataTask *)dataTask
+    didReceiveData:(NSData *)data {
+    [self.buffer appendData:data];
+    if (self.progress) {
+        self.progress(self.stage, (int64_t)self.buffer.length,
+                      self.expected);
+    }
+}
+
+- (void)URLSession:(NSURLSession *)session
+              task:(NSURLSessionTask *)task
+didCompleteWithError:(NSError *)error {
+    if (self.cancelled ||
+        (error != nil && error.code == NSURLErrorCancelled)) {
+        [self finishWithData:nil whole:NO
+                       error:LCNPPetCancelledError()];
+        return;
+    }
+    BOOL whole = NO;
+    BOOL ok = NO;
+    if (error == nil && self.buffer.length > 0) {
+        if (self.rangeStart >= 0) {
+            ok = self.status == 206 || self.status == 200;
+            whole = self.status == 200;
+        } else {
+            ok = self.status == 200 &&
+                (self.validate == nil || self.validate(self.buffer));
+        }
+    }
+    if (ok) {
+        [self finishWithData:[self.buffer copy] whole:whole error:nil];
+    } else if (self.index + 1 < self.candidates.count) {
+        [self.session invalidateAndCancel];
+        self.session = nil;
+        self.task = nil;
+        [self attemptAtIndex:self.index + 1];
+    } else {
+        NSString *detail = error.localizedDescription ?:
+            [NSString stringWithFormat:@"HTTP %ld", (long)self.status];
+        NSString *message = self.rangeStart >= 0
+            ? [NSString stringWithFormat:
+                @"下载失败（%@），请换网络后重试。", detail]
+            : [NSString stringWithFormat:
+                @"直连与加速代理均失败（%@），"
+                 "请换网络或代理节点后重试，或先用另一个源。", detail];
+        [self finishWithData:nil whole:NO error:LCNPPetError(message)];
+    }
+}
+
+@end
+
+/// 安装取消令牌：串起多段拉取与 SVG 渲染，点取消停当前段、
+/// 后续段不再启动。
+@interface LCNPPetCancelToken : NSObject
+@property (nonatomic, assign) BOOL cancelled;
+@property (nonatomic, strong) LCNPPetFetchOperation *operation;
+@property (nonatomic, copy) void (^onCancel)(void);
+- (void)cancel;
+@end
+
+@implementation LCNPPetCancelToken
+- (void)cancel {
+    if (self.cancelled) return;
+    self.cancelled = YES;
+    [self.operation cancel];
+    if (self.onCancel) self.onCancel();
+}
+@end
+
 /// 依次试候选地址拉数据；HTTP 200 且校验块通过才算成功。
 /// validate 为 nil 时只看状态码。completion 在主线程。
+static LCNPPetFetchOperation *LCNPPetFetchDataProgress(
+        NSString *original, NSTimeInterval timeout, NSString *stage,
+        LCNPPetProgressBlock progress,
+        BOOL (^validate)(NSData *data),
+        void (^completion)(NSData *_Nullable data,
+                           NSError *_Nullable error)) {
+    LCNPPetFetchOperation *operation = [[LCNPPetFetchOperation alloc] init];
+    operation.candidates = LCNPPetCandidateURLs(original);
+    operation.timeout = timeout;
+    operation.rangeStart = -1;
+    operation.stage = stage ?: @"下载中";
+    operation.progress = progress;
+    operation.validate = validate;
+    operation.completion = ^(NSData *data, BOOL whole, NSError *error) {
+        completion(data, error);
+    };
+    [operation start];
+    return operation;
+}
+
 static void LCNPPetFetchData(NSString *original,
                              NSTimeInterval timeout,
                              BOOL (^validate)(NSData *data),
                              void (^completion)(NSData *_Nullable data,
                                                 NSError *_Nullable error)) {
-    NSArray<NSString *> *candidates = LCNPPetCandidateURLs(original);
-    if (candidates.count == 0) {
-        completion(nil, LCNPPetError(@"地址无效。"));
-        return;
-    }
-    // attempt 必须自持有：只 weak 引用时函数一返回块就释放，
-    // 直连失败走重试会调用 nil 块闪退。终局置 nil 断开引用环。
-    __block void (^attempt)(NSUInteger) = nil;
-    attempt = ^(NSUInteger index) {
-        NSURL *url = [NSURL URLWithString:candidates[index]];
-        NSMutableURLRequest *request =
-            [NSMutableURLRequest requestWithURL:url];
-        request.timeoutInterval = timeout;
-        [[[NSURLSession sharedSession] dataTaskWithRequest:request
-            completionHandler:^(NSData *data, NSURLResponse *response,
-                                NSError *error) {
-            NSInteger status =
-                [response isKindOfClass:[NSHTTPURLResponse class]]
-                    ? [(NSHTTPURLResponse *)response statusCode] : 0;
-            BOOL ok = error == nil && status == 200 && data.length > 0 &&
-                (validate == nil || validate(data));
-            dispatch_async(dispatch_get_main_queue(), ^{
-                if (ok) {
-                    attempt = nil;
-                    completion(data, nil);
-                } else if (index + 1 < candidates.count) {
-                    attempt(index + 1);
-                } else {
-                    attempt = nil;
-                    NSString *detail = error.localizedDescription ?: 
-                        [NSString stringWithFormat:@"HTTP %ld", (long)status];
-                    completion(nil, LCNPPetError([NSString
-                        stringWithFormat:@"直连与加速代理均失败（%@），"
-                            @"请换网络或代理节点后重试，或先用另一个源。",
-                            detail]));
-                }
-            });
-        }] resume];
-    };
-    attempt(0);
+    LCNPPetFetchDataProgress(original, timeout, nil, nil,
+                             validate, completion);
 }
 
 #pragma mark - zip 抽取（中央目录 + raw inflate）
@@ -563,7 +727,10 @@ static BOOL LCNPPetInstall(NSString *key, NSString *name,
 @property (nonatomic, copy) void (^done)(NSArray<NSData *> *_Nullable,
                                          NSTimeInterval,
                                          NSError *_Nullable);
+@property (nonatomic, copy) void (^frameProgress)(NSUInteger doneFrames,
+                                                  NSUInteger targetFrames);
 - (void)startWithSVG:(NSString *)svg cycle:(NSTimeInterval)cycle;
+- (void)cancel;
 @end
 
 static NSMutableArray<LCNPPetSVGRenderer *> *LCNPPetActiveRenderers(void) {
@@ -574,6 +741,10 @@ static NSMutableArray<LCNPPetSVGRenderer *> *LCNPPetActiveRenderers(void) {
 }
 
 @implementation LCNPPetSVGRenderer
+
+- (void)cancel {
+    [self finishWithError:LCNPPetCancelledError()];
+}
 
 - (void)finishWithError:(NSError *)error {
     if (self.finished) return;
@@ -671,6 +842,10 @@ static NSMutableArray<LCNPPetSVGRenderer *> *LCNPPetActiveRenderers(void) {
             return;
         }
         [strongSelf.pngFrames addObject:png];
+        if (strongSelf.frameProgress) {
+            strongSelf.frameProgress(strongSelf.pngFrames.count,
+                                     strongSelf.targetFrames);
+        }
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
             (int64_t)(strongSelf.interval * NSEC_PER_SEC)),
             dispatch_get_main_queue(), ^{
@@ -700,8 +875,11 @@ static NSTimeInterval LCNPPetSVGCycle(NSString *svg) {
 }
 
 static void LCNPPetRenderSVG(NSData *svgData,
+    LCNPPetCancelToken *token, LCNPPetProgressBlock progress,
     void (^done)(NSArray<NSData *> *_Nullable, NSTimeInterval,
                  NSError *_Nullable)) {
+    if (token.cancelled) { done(nil, 0, LCNPPetCancelledError()); return; }
+    if (progress) progress(@"渲染中", 0, 24);
     NSString *svg = [[NSString alloc] initWithData:svgData
                                           encoding:NSUTF8StringEncoding];
     if (svg.length == 0 ||
@@ -717,6 +895,11 @@ static void LCNPPetRenderSVG(NSData *svgData,
         range:NSMakeRange(0, svg.length) withTemplate:@""];
     LCNPPetSVGRenderer *renderer = [[LCNPPetSVGRenderer alloc] init];
     renderer.done = done;
+    renderer.frameProgress = ^(NSUInteger doneFrames, NSUInteger target) {
+        if (progress) progress(@"渲染中", (int64_t)doneFrames,
+                               (int64_t)target);
+    };
+    token.onCancel = ^{ [renderer cancel]; };
     [LCNPPetActiveRenderers() addObject:renderer];
     [renderer startWithSVG:svg cycle:LCNPPetSVGCycle(svg)];
 }
@@ -771,9 +954,12 @@ static BOOL LCNPPetInstallFrames(NSString *key, NSString *name,
 }
 
 static void LCNPPetInstallCodex(NSDictionary *entry,
+                                LCNPPetCancelToken *token,
+                                LCNPPetProgressBlock progress,
                                 void (^done)(NSError *_Nullable)) {
     NSString *url = entry[@"url"];
-    LCNPPetFetchData(url, 60.0, ^BOOL(NSData *data) {
+    token.operation = LCNPPetFetchDataProgress(url, 60.0, @"下载中",
+        progress, ^BOOL(NSData *data) {
         return data.length > 4 && memcmp(data.bytes, "PK\x03\x04", 4) == 0;
     }, ^(NSData *data, NSError *error) {
         if (data.length == 0) { done(error); return; }
@@ -811,59 +997,32 @@ static void LCNPPetInstallCodex(NSDictionary *entry,
 
 /// Range 拉一段（GitHub 释放地址重定向到 CDN，支持 Range）。
 /// 服务器不支持（回 200 整包）时返回整包并标记 whole。
-static void LCNPPetFetchRange(NSString *url, NSUInteger start,
-                              NSUInteger length,
-                              void (^done)(NSData *_Nullable data,
-                                           BOOL whole,
-                                           NSError *_Nullable error)) {
-    NSArray<NSString *> *candidates = LCNPPetCandidateURLs(url);
-    // 同 FetchData：attempt 自持有，终局置 nil 断开引用环。
-    __block void (^attempt)(NSUInteger) = nil;
-    attempt = ^(NSUInteger index) {
-        NSMutableURLRequest *request = [NSMutableURLRequest
-            requestWithURL:[NSURL URLWithString:candidates[index]]];
-        request.timeoutInterval = 60.0;
-        [request setValue:[NSString stringWithFormat:@"bytes=%lu-%lu",
-            (unsigned long)start, (unsigned long)(start + length - 1)]
-            forHTTPHeaderField:@"Range"];
-        [[[NSURLSession sharedSession] dataTaskWithRequest:request
-            completionHandler:^(NSData *data, NSURLResponse *response,
-                                NSError *error) {
-            NSInteger status =
-                [response isKindOfClass:[NSHTTPURLResponse class]]
-                    ? [(NSHTTPURLResponse *)response statusCode] : 0;
-            dispatch_async(dispatch_get_main_queue(), ^{
-                if (error == nil && status == 206 && data.length > 0) {
-                    attempt = nil;
-                    done(data, NO, nil);
-                } else if (error == nil && status == 200 &&
-                           data.length > 0) {
-                    attempt = nil;
-                    done(data, YES, nil);
-                } else if (index + 1 < candidates.count) {
-                    attempt(index + 1);
-                } else {
-                    attempt = nil;
-                    done(nil, NO, LCNPPetError([NSString stringWithFormat:
-                        @"下载失败（%@），请换网络后重试。",
-                        error.localizedDescription ?:
-                            [NSString stringWithFormat:@"HTTP %ld",
-                                (long)status]]));
-                }
-            });
-        }] resume];
-    };
-    if (candidates.count == 0) {
-        done(nil, NO, LCNPPetError(@"地址无效。"));
-        return;
-    }
-    attempt(0);
+static LCNPPetFetchOperation *LCNPPetFetchRange(
+        NSString *url, NSUInteger start, NSUInteger length,
+        NSString *stage, LCNPPetProgressBlock progress,
+        void (^done)(NSData *_Nullable data, BOOL whole,
+                     NSError *_Nullable error)) {
+    LCNPPetFetchOperation *operation = [[LCNPPetFetchOperation alloc] init];
+    operation.candidates = LCNPPetCandidateURLs(url);
+    operation.timeout = 60.0;
+    operation.rangeStart = (int64_t)start;
+    operation.rangeLength = length;
+    operation.stage = stage ?: @"下载中";
+    operation.progress = progress;
+    operation.completion = done;
+    [operation start];
+    return operation;
 }
 
 /// 按条目信息 Range 抽取单个文件（先拉本地头算数据起点）。
 static void LCNPPetExtractRemoteEntry(NSString *url, NSDictionary *entry,
+                                      LCNPPetCancelToken *token,
+                                      NSString *stage, int64_t base,
+                                      int64_t total,
+                                      LCNPPetProgressBlock progress,
                                       void (^done)(NSData *_Nullable,
                                                    NSError *_Nullable)) {
+    if (token.cancelled) { done(nil, LCNPPetCancelledError()); return; }
     NSUInteger offset = [entry[@"offset"] unsignedIntegerValue];
     NSUInteger comp = [entry[@"comp"] unsignedIntegerValue];
     NSUInteger uncomp = [entry[@"uncomp"] unsignedIntegerValue];
@@ -874,7 +1033,15 @@ static void LCNPPetExtractRemoteEntry(NSString *url, NSDictionary *entry,
     }
     // 本地头 30 + 文件名 + extra（预留 1KB），一次拉齐头+数据。
     NSUInteger fetchLength = 30 + 1024 + comp;
-    LCNPPetFetchRange(url, offset, fetchLength,
+    token.operation = LCNPPetFetchRange(url, offset, fetchLength, stage,
+        ^(NSString *st, int64_t received, int64_t expected) {
+            if (progress == nil) return;
+            int64_t totalOut = total;
+            if (expected > 0) {
+                totalOut = MAX(totalOut, base + expected);
+            }
+            progress(st, base + MAX(received, (int64_t)0), totalOut);
+        },
         ^(NSData *data, BOOL whole, NSError *error) {
         if (data.length == 0) { done(nil, error); return; }
         dispatch_async(dispatch_get_global_queue(
@@ -907,6 +1074,8 @@ static void LCNPPetExtractRemoteEntry(NSString *url, NSDictionary *entry,
 }
 
 static void LCNPPetInstallClawd(NSDictionary *entry,
+                                LCNPPetCancelToken *token,
+                                LCNPPetProgressBlock progress,
                                 void (^done)(NSError *_Nullable)) {
     NSString *url = entry[@"url"];
     NSUInteger total = [entry[@"bytes"] unsignedIntegerValue];
@@ -917,8 +1086,16 @@ static void LCNPPetInstallClawd(NSDictionary *entry,
     // 先拉尾部 256KB 解析中央目录（条目多时目录可能更大，
     // 不够再整包兜底）。
     NSUInteger tailLength = MIN(total, 256 * 1024);
-    LCNPPetFetchRange(url, total - tailLength, tailLength,
+    token.operation = LCNPPetFetchRange(url, total - tailLength,
+        tailLength, @"读取目录",
+        ^(NSString *st, int64_t received, int64_t expected) {
+            if (progress == nil) return;
+            int64_t totalOut = (int64_t)tailLength;
+            if (expected > 0) totalOut = MAX(totalOut, expected);
+            progress(st, MAX(received, (int64_t)0), totalOut);
+        },
         ^(NSData *tail, BOOL whole, NSError *error) {
+        if (token.cancelled) { done(LCNPPetCancelledError()); return; }
         if (tail.length == 0) { done(error); return; }
         NSArray *entries = whole ? LCNPPetZipEntries(tail)
             : LCNPPetZipEntriesFromTail(tail, total);
@@ -1011,7 +1188,7 @@ static void LCNPPetInstallClawd(NSDictionary *entry,
                     return;
                 }
                 if (useSVG) {
-                    LCNPPetRenderSVG(asset,
+                    LCNPPetRenderSVG(asset, token, progress,
                         ^(NSArray<NSData *> *pngFrames,
                           NSTimeInterval delay, NSError *renderError) {
                         if (pngFrames.count == 0) {
@@ -1076,11 +1253,20 @@ static void LCNPPetInstallClawd(NSDictionary *entry,
                 });
             };
             if (whole) {
+                if (progress) progress(@"安装中", (int64_t)tail.length,
+                                       (int64_t)tail.length);
                 NSData *asset = LCNPPetZipExtract(tail, idleEntry);
                 withAsset(asset, asset ? nil
                     : LCNPPetError(@"主题文件抽取失败。"));
             } else {
-                LCNPPetExtractRemoteEntry(url, idleEntry, withAsset);
+                int64_t themeFetch = 30 + 1024 +
+                    (int64_t)[themeEntry[@"comp"] unsignedIntegerValue];
+                int64_t idleFetch = 30 + 1024 +
+                    (int64_t)[idleEntry[@"comp"] unsignedIntegerValue];
+                int64_t base = (int64_t)tailLength + themeFetch;
+                LCNPPetExtractRemoteEntry(url, idleEntry, token,
+                    @"下载形象", base, base + idleFetch, progress,
+                    withAsset);
             }
         };
         if (whole) {
@@ -1088,7 +1274,11 @@ static void LCNPPetInstallClawd(NSDictionary *entry,
             withTheme(themeData, themeData ? nil
                 : LCNPPetError(@"主题清单抽取失败。"));
         } else {
-            LCNPPetExtractRemoteEntry(url, themeEntry, withTheme);
+            int64_t themeFetch = 30 + 1024 +
+                (int64_t)[themeEntry[@"comp"] unsignedIntegerValue];
+            LCNPPetExtractRemoteEntry(url, themeEntry, token,
+                @"读取清单", (int64_t)tailLength,
+                (int64_t)tailLength + themeFetch, progress, withTheme);
         }
     });
 }
@@ -1126,6 +1316,8 @@ static NSArray<NSDictionary *> *LCNPPetCustomEntries(void) {
 /// 第一个图片文件。大小上限 32MB。
 static void LCNPPetInstallCustomData(NSData *data, NSString *name,
                                      NSString *extHint,
+                                     LCNPPetCancelToken *token,
+                                     LCNPPetProgressBlock progress,
                                      void (^done)(NSString *_Nullable key,
                                                   NSError *_Nullable)) {
     if (data.length == 0 || data.length > 32 * 1024 * 1024) {
@@ -1166,7 +1358,8 @@ static void LCNPPetInstallCustomData(NSData *data, NSString *name,
             encoding:NSUTF8StringEncoding]
             rangeOfString:@"<svg"].location != NSNotFound);
     if (isSVG) {
-        LCNPPetRenderSVG(data, ^(NSArray<NSData *> *pngFrames,
+        LCNPPetRenderSVG(data, token, progress,
+            ^(NSArray<NSData *> *pngFrames,
                                  NSTimeInterval delay,
                                  NSError *renderError) {
             if (pngFrames.count == 0) {
@@ -1239,6 +1432,11 @@ static void LCNPPetInstallCustomData(NSData *data, NSString *name,
 @property (nonatomic, assign) NSUInteger codexGeneration;
 @property (nonatomic, assign) NSUInteger clawdGeneration;
 @property (nonatomic, copy) NSString *downloadingKey;
+@property (nonatomic, copy) NSString *downloadStage;
+@property (nonatomic, assign) int64_t downloadReceived;
+@property (nonatomic, assign) int64_t downloadTotal;
+@property (nonatomic, strong) LCNPPetCancelToken *downloadToken;
+@property (nonatomic, assign) NSTimeInterval lastProgressReload;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, UIImage *> *previewCache;
 @property (nonatomic, strong) NSMutableSet<NSString *> *previewLoading;
 @end
@@ -1601,6 +1799,76 @@ static void LCNPPetInstallCustomData(NSData *data, NSString *name,
     return MAX(count, [self currentLoading] || [self currentStatus].length > 0 ? 1 : 0);
 }
 
+/// 下载行副标题：阶段 + 百分比 + 已下/总量（总量未知只显
+/// 已下大小；渲染阶段显帧数，不假装下载字节）。
+- (NSString *)downloadDetailText {
+    NSString *stage = self.downloadStage.length > 0
+        ? self.downloadStage : @"下载中";
+    if ([stage isEqualToString:@"渲染中"]) {
+        return self.downloadTotal > 0
+            ? [NSString stringWithFormat:@"渲染中 %lld/%lld 帧 · 点按取消",
+                self.downloadReceived, self.downloadTotal]
+            : @"渲染中… · 点按取消";
+    }
+    NSByteCountFormatter *formatter = [[NSByteCountFormatter alloc] init];
+    formatter.countStyle = NSByteCountFormatterCountStyleFile;
+    NSString *received = [formatter stringFromByteCount:
+        MAX(self.downloadReceived, (int64_t)0)];
+    if (self.downloadTotal > 0) {
+        NSInteger percent = (NSInteger)MIN(100.0,
+            100.0 * (double)MAX(self.downloadReceived, (int64_t)0) /
+                (double)self.downloadTotal);
+        return [NSString stringWithFormat:@"%@ %ld%% · %@/%@ · 点按取消",
+            stage, (long)percent, received,
+            [formatter stringFromByteCount:self.downloadTotal]];
+    }
+    return [NSString stringWithFormat:@"%@ %@ · 点按取消", stage, received];
+}
+
+/// 进度回调（主线程）：节流刷新下载行，不整表 reload。
+- (void)handleDownloadProgressStage:(NSString *)stage
+                           received:(int64_t)received
+                              total:(int64_t)total {
+    self.downloadStage = stage;
+    self.downloadReceived = received;
+    self.downloadTotal = total;
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    BOOL finished = total > 0 && received >= total;
+    if (!finished && now - self.lastProgressReload < 0.15) return;
+    self.lastProgressReload = now;
+    NSArray<NSDictionary *> *entries = [self visibleEntries];
+    NSInteger offset = [self isCustomTab] ? 1 : 0;
+    for (NSInteger i = 0; i < (NSInteger)entries.count; i++) {
+        if ([entries[i][@"key"] isEqualToString:self.downloadingKey]) {
+            NSIndexPath *path = [NSIndexPath indexPathForRow:i + offset
+                                                   inSection:1];
+            if ([self.tableView.indexPathsForVisibleRows
+                    containsObject:path]) {
+                [self.tableView reloadRowsAtIndexPaths:@[path]
+                    withRowAnimation:UITableViewRowAnimationNone];
+            }
+            return;
+        }
+    }
+    if ([self.downloadingKey isEqualToString:@"custom-url"] &&
+        [self isCustomTab]) {
+        NSIndexPath *path = [NSIndexPath indexPathForRow:0 inSection:1];
+        if ([self.tableView.indexPathsForVisibleRows
+                containsObject:path]) {
+            [self.tableView reloadRowsAtIndexPaths:@[path]
+                withRowAnimation:UITableViewRowAnimationNone];
+        }
+    }
+}
+
+- (void)cancelCurrentDownload {
+    if (self.downloadingKey.length == 0) return;
+    [LCNPLog breadcrumb:[NSString stringWithFormat:
+        @"宠物下载取消 %@ 已下 %lld 字节",
+        self.downloadingKey, self.downloadReceived]];
+    [self.downloadToken cancel];
+}
+
 - (void)loadPreviewForEntry:(NSDictionary *)entry {
     NSString *url = entry[@"preview"];
     NSString *key = entry[@"key"];
@@ -1652,10 +1920,21 @@ static void LCNPPetInstallCustomData(NSData *data, NSString *name,
     }
     NSArray<NSDictionary *> *entries = [self visibleEntries];
     if ([self isCustomTab] && indexPath.row == 0) {
+        BOOL importing = [self.downloadingKey
+            isEqualToString:@"custom-url"];
         cell.textLabel.text = @"导入自定义形象";
-        cell.detailTextLabel.text = @"相册 / 文件 / 地址，支持静态图与 GIF/APNG";
+        cell.detailTextLabel.text = importing
+            ? [self downloadDetailText]
+            : @"相册 / 文件 / 地址，支持静态图与 GIF/APNG";
         cell.imageView.image = [UIImage systemImageNamed:@"plus.circle.fill"];
-        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        if (importing) {
+            UIActivityIndicatorView *spinner = [[UIActivityIndicatorView alloc]
+                initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
+            [spinner startAnimating];
+            cell.accessoryView = spinner;
+        } else {
+            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        }
         return cell;
     }
     NSInteger entryRow = [self isCustomTab] ? indexPath.row - 1
@@ -1678,7 +1957,7 @@ static void LCNPPetInstallCustomData(NSData *data, NSString *name,
     BOOL installed = LCNPPetIsInstalled(key);
     BOOL downloading = [self.downloadingKey isEqualToString:key];
     cell.textLabel.text = entry[@"name"];
-    cell.detailTextLabel.text = downloading ? @"下载中…"
+    cell.detailTextLabel.text = downloading ? [self downloadDetailText]
         : selected ? @"使用中"
         : installed ? @"已下载，点按换上"
         : entry[@"detail"];
@@ -1721,6 +2000,11 @@ static void LCNPPetInstallCustomData(NSData *data, NSString *name,
         return;
     }
     if ([self isCustomTab] && indexPath.row == 0) {
+        if ([self.downloadingKey isEqualToString:@"custom-url"]) {
+            [self cancelCurrentDownload];
+            return;
+        }
+        if (self.downloadingKey.length > 0) return;
         [self showCustomImportMenu];
         return;
     }
@@ -1734,24 +2018,52 @@ static void LCNPPetInstallCustomData(NSData *data, NSString *name,
         }
         return;
     }
-    if (self.downloadingKey.length > 0) return;
     NSDictionary *entry = entries[entryRow];
     NSString *key = entry[@"key"];
+    if (self.downloadingKey.length > 0) {
+        if ([self.downloadingKey isEqualToString:key]) {
+            [self cancelCurrentDownload];
+        }
+        return;
+    }
     if (LCNPPetIsInstalled(key)) {
         LCNPPetSetSelected(key, entry[@"name"]);
         [tableView reloadData];
         return;
     }
     self.downloadingKey = key;
+    self.downloadStage = @"下载中";
+    self.downloadReceived = 0;
+    self.downloadTotal = -1;
+    self.downloadToken = [[LCNPPetCancelToken alloc] init];
+    [LCNPLog breadcrumb:[NSString stringWithFormat:
+        @"宠物下载开始 %@ %@", entry[@"name"] ?: key, key]];
     [tableView reloadData];
     __weak typeof(self) weakSelf = self;
+    LCNPPetProgressBlock progress =
+        ^(NSString *stage, int64_t received, int64_t total) {
+            [weakSelf handleDownloadProgressStage:stage
+                                         received:received total:total];
+        };
     void (^done)(NSError *) = ^(NSError *error) {
         __strong typeof(weakSelf) strongSelf = weakSelf;
         if (strongSelf == nil) return;
+        int64_t received = strongSelf.downloadReceived;
         strongSelf.downloadingKey = nil;
+        strongSelf.downloadToken = nil;
+        strongSelf.downloadStage = nil;
         if (error == nil) {
+            [LCNPLog breadcrumb:[NSString stringWithFormat:
+                @"宠物下载完成 %@ 共 %lld 字节",
+                entry[@"name"] ?: key, received]];
             LCNPPetSetSelected(key, entry[@"name"]);
+        } else if (LCNPPetIsCancelled(error)) {
+            // 取消不弹窗，面包屑已在 cancelCurrentDownload 记。
         } else {
+            [LCNPLog breadcrumb:[NSString stringWithFormat:
+                @"宠物下载失败 %@ %@ 已下 %lld 字节",
+                entry[@"name"] ?: key,
+                error.localizedDescription ?: @"未知错误", received]];
             UIAlertController *alert = [UIAlertController
                 alertControllerWithTitle:@"下载失败"
                                  message:error.localizedDescription
@@ -1764,9 +2076,9 @@ static void LCNPPetInstallCustomData(NSData *data, NSString *name,
         [strongSelf.tableView reloadData];
     };
     if ([entry[@"codex"] boolValue]) {
-        LCNPPetInstallCodex(entry, done);
+        LCNPPetInstallCodex(entry, self.downloadToken, progress, done);
     } else {
-        LCNPPetInstallClawd(entry, done);
+        LCNPPetInstallClawd(entry, self.downloadToken, progress, done);
     }
 }
 
@@ -1869,18 +2181,41 @@ static void LCNPPetInstallCustomData(NSData *data, NSString *name,
             return;
         }
         [LCNPLog breadcrumb:@"自定义地址导入开始"];
-        LCNPPetFetchData(text, 60.0, nil,
-            ^(NSData *data, NSError *error) {
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (strongSelf == nil) return;
+        strongSelf.downloadingKey = @"custom-url";
+        strongSelf.downloadStage = @"下载中";
+        strongSelf.downloadReceived = 0;
+        strongSelf.downloadTotal = -1;
+        strongSelf.downloadToken = [[LCNPPetCancelToken alloc] init];
+        [strongSelf.tableView reloadData];
+        strongSelf.downloadToken.operation =
+            LCNPPetFetchDataProgress(text, 60.0, @"下载中",
+            ^(NSString *stage, int64_t received, int64_t total) {
+                [weakSelf handleDownloadProgressStage:stage
+                                             received:received total:total];
+            }, nil, ^(NSData *data, NSError *error) {
+            __strong typeof(weakSelf) innerSelf = weakSelf;
+            if (innerSelf == nil) return;
+            int64_t received = innerSelf.downloadReceived;
+            innerSelf.downloadingKey = nil;
+            innerSelf.downloadToken = nil;
+            innerSelf.downloadStage = nil;
+            [innerSelf.tableView reloadData];
+            if (LCNPPetIsCancelled(error)) return;
             if (data.length == 0) {
                 [LCNPLog breadcrumb:[NSString stringWithFormat:
-                    @"自定义地址导入失败 %@",
-                    error.localizedDescription ?: @"无数据"]];
-                [weakSelf showPetError:
+                    @"自定义地址导入失败 %@ 已下 %lld 字节",
+                    error.localizedDescription ?: @"无数据", received]];
+                [innerSelf showPetError:
                     error.localizedDescription ?: @"下载失败。"];
                 return;
             }
+            [LCNPLog breadcrumb:[NSString stringWithFormat:
+                @"自定义地址导入下载完成 共 %lu 字节",
+                (unsigned long)data.length]];
             NSString *fileName = url.lastPathComponent;
-            [weakSelf promptCustomNameWithData:data
+            [innerSelf promptCustomNameWithData:data
                 ext:fileName.pathExtension
                 defaultName:fileName.stringByDeletingPathExtension];
         });
@@ -1916,13 +2251,28 @@ static void LCNPPetInstallCustomData(NSData *data, NSString *name,
             stringByTrimmingCharactersInSet:
                 [NSCharacterSet whitespaceAndNewlineCharacterSet]];
         if (name.length == 0) name = @"自定义形象";
-        LCNPPetInstallCustomData(data, name, ext,
+        __strong typeof(weakSelf) outerSelf = weakSelf;
+        if (outerSelf == nil) return;
+        outerSelf.downloadingKey = @"custom-url";
+        outerSelf.downloadStage = @"导入中";
+        outerSelf.downloadReceived = 0;
+        outerSelf.downloadTotal = -1;
+        outerSelf.downloadToken = [[LCNPPetCancelToken alloc] init];
+        [outerSelf.tableView reloadData];
+        LCNPPetInstallCustomData(data, name, ext, outerSelf.downloadToken,
+            ^(NSString *stage, int64_t received, int64_t total) {
+                [weakSelf handleDownloadProgressStage:stage
+                                             received:received total:total];
+            },
             ^(NSString *key, NSError *error) {
             __strong typeof(weakSelf) strongSelf = weakSelf;
             if (strongSelf == nil) return;
+            strongSelf.downloadingKey = nil;
+            strongSelf.downloadToken = nil;
+            strongSelf.downloadStage = nil;
             if (key.length > 0) {
                 LCNPPetSetSelected(key, name);
-            } else {
+            } else if (!LCNPPetIsCancelled(error)) {
                 [strongSelf showPetError:
                     error.localizedDescription ?: @"导入失败。"];
             }

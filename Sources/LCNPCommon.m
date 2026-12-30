@@ -11,7 +11,7 @@
 #include <string.h>
 #include <stdlib.h>
 
-NSString *const LCNPVersion = @"1.4";
+NSString *const LCNPVersion = @"1.5";
 NSString *const LCNPDisplayName = @"LC原生插件（LC-iOSNative）";
 NSString *const LCNPDefaultsPrefix = @"LCNP.";
 NSString *const LCNPAppearanceModeChangedNotification =
