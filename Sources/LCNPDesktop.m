@@ -892,7 +892,10 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
     BOOL showDot = [self resolvedHasUpdatedBlueDot];
     self.blueDotView.hidden = !showDot;
     NSInteger badgeCount = [self resolvedAvailableUpdateCount];
-    BOOL showBadge = badgeCount > 0 && self.installState == nil;
+    // 关「自动检查更新」藏更新角标（蓝点是已更新提示，不受影响）；
+    // 重开自动恢复，计数口径不变。
+    BOOL showBadge = badgeCount > 0 && self.installState == nil &&
+        [LCNPSettingsViewController lcnp_autoCheckUpdateEnabled];
     self.updateBadgeLabel.hidden = !showBadge;
     if (showBadge) {
         self.updateBadgeLabel.text =
@@ -903,7 +906,7 @@ typedef void (^LCNPAppIconGestureHandler)(LCNPAppIconView *iconView,
         NSString *name = self.folderDisplayName ?: self.app.effectiveDisplayName;
         NSMutableString *label =
             [NSMutableString stringWithString:name ?: @""];
-        if (badgeCount > 0) [label appendString:@"，有可用更新"];
+        if (showBadge) [label appendString:@"，有可用更新"];
         if (showDot) [label appendString:@"，已更新未打开"];
         self.accessibilityLabel = label;
         self.accessibilityTraits = UIAccessibilityTraitButton;

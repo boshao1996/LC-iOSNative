@@ -18,6 +18,7 @@
 #import "LCNPDesktop.h"
 #import "LCNPGuest.h"
 #import "LCNPSettings.h"
+#import "LCNPPet.h"
 #import <QuartzCore/QuartzCore.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
@@ -158,6 +159,14 @@ static IMP LCNPFloatingBallOriginalSendEventIMP = NULL;
 @property (nonatomic, strong) UIVisualEffectView *ballGlassView;
 @property (nonatomic, strong) CAShapeLayer *ballRingLayer;
 @property (nonatomic, strong) UIView *ballRedDotView;
+/// 宠物形象（选中宠物时盖住圆球外观，手势层不变）。
+@property (nonatomic, strong) UIImageView *petImageView;
+@property (nonatomic, strong) NSArray<UIImage *> *petFrames;
+@property (nonatomic, strong) NSArray<NSNumber *> *petDelays;
+@property (nonatomic, assign) NSUInteger petFrameIndex;
+@property (nonatomic, strong) NSTimer *petTimer;
+@property (nonatomic, assign) BOOL petActive;
+@property (nonatomic, assign) BOOL petObserverInstalled;
 @property (nonatomic, assign) CGFloat appliedBallDiameter;
 @property (nonatomic, assign) NSInteger appliedRedDotBlink;
 @property (nonatomic, strong) NSMutableArray<NSTimer *> *idleStageTimers;
@@ -203,6 +212,8 @@ static IMP LCNPFloatingBallOriginalSendEventIMP = NULL;
 - (void)wakeFromIdleHidden;
 - (CGFloat)ballDiameter;
 - (void)applyBallAppearance;
+- (void)refreshPetAppearance;
+- (void)schedulePetFrame;
 - (void)applyBallAlphaAnimated:(BOOL)animated;
 - (void)startRedDotBlinkIfNeeded;
 - (BOOL)ensureWindow;
@@ -771,6 +782,20 @@ static void LCNPInstallScreenTouchHook(BOOL observeGuestTouch) {
     [ball addSubview:redDot];
     self.ballRedDotView = redDot;
 
+    UIImageView *petView = [[UIImageView alloc] initWithFrame:ball.bounds];
+    petView.contentMode = UIViewContentModeScaleAspectFit;
+    petView.userInteractionEnabled = NO;
+    petView.hidden = YES;
+    [ball addSubview:petView];
+    self.petImageView = petView;
+    if (!self.petObserverInstalled) {
+        self.petObserverInstalled = YES;
+        [[NSNotificationCenter defaultCenter] addObserver:self
+            selector:@selector(refreshPetAppearance)
+                name:LCNPPetSelectionDidChangeNotification
+              object:nil];
+    }
+
     __weak typeof(self) weakSelf = self;
     ball.onTouchesBegan = ^(NSSet<UITouch *> *touches, UIEvent *event) {
         [weakSelf ballTouchesBegan:touches];
@@ -817,6 +842,7 @@ static void LCNPInstallScreenTouchHook(BOOL observeGuestTouch) {
             (diameter - dotDiameter) / 2.0,
             (diameter - dotDiameter) / 2.0, dotDiameter, dotDiameter);
         self.ballRedDotView.layer.cornerRadius = dotDiameter / 2.0;
+        self.petImageView.frame = self.ball.bounds;
         self.ball.layer.shadowPath = [UIBezierPath
             bezierPathWithOvalInRect:self.ball.bounds].CGPath;
         self.appliedBallDiameter = diameter;
@@ -828,6 +854,71 @@ static void LCNPInstallScreenTouchHook(BOOL observeGuestTouch) {
     }
     [self applyBallAlphaAnimated:NO];
     [self startRedDotBlinkIfNeeded];
+    [self refreshPetAppearance];
+}
+
+/// 宠物形象：选中且帧可解码才盖住圆球（玻璃/白环/红点隐藏，
+/// 红点闪烁一并停）；切回圆球/文件损坏恢复原外观。手势、吸附、
+/// 闲置隐藏全走原状态机，这里只换显示层。
+- (void)refreshPetAppearance {
+    if (self.ball == nil) return;
+    NSArray<UIImage *> *frames = nil;
+    NSArray<NSNumber *> *delays = nil;
+    BOOL active = [LCNPPet selectedPetFrames:&frames delays:&delays] &&
+        frames.count > 0;
+    BOOL changed = active != self.petActive ||
+        (active && frames != self.petFrames);
+    self.petActive = active;
+    self.petImageView.hidden = !active;
+    self.ballGlassView.hidden = active;
+    self.ballRingLayer.hidden = active;
+    self.ballRedDotView.hidden = active;
+    if (!active) {
+        [self.petTimer invalidate];
+        self.petTimer = nil;
+        self.petFrames = nil;
+        self.petDelays = nil;
+        [self startRedDotBlinkIfNeeded];
+        return;
+    }
+    // 宠物态停红点闪烁动画，切回圆球时 startRedDotBlinkIfNeeded
+    // 因 appliedRedDotBlink 已重置会重新挂上。
+    [self.ballRedDotView.layer
+        removeAnimationForKey:@"LCNPBallRedDotBlink"];
+    self.appliedRedDotBlink = -1;
+    if (changed) {
+        self.petFrames = frames;
+        self.petDelays = delays;
+        self.petFrameIndex = 0;
+        self.petImageView.image = frames.firstObject;
+        [self schedulePetFrame];
+    }
+}
+
+- (void)schedulePetFrame {
+    [self.petTimer invalidate];
+    self.petTimer = nil;
+    if (!self.petActive || self.petFrames.count < 2 ||
+        UIAccessibilityIsReduceMotionEnabled()) {
+        return;
+    }
+    NSTimeInterval delay = self.petFrameIndex < self.petDelays.count
+        ? self.petDelays[self.petFrameIndex].doubleValue : 0.12;
+    __weak typeof(self) weakSelf = self;
+    self.petTimer = [NSTimer scheduledTimerWithTimeInterval:
+        MAX(delay, 0.03) repeats:NO block:^(NSTimer *timer) {
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (strongSelf == nil || !strongSelf.petActive) return;
+        // 闲置隐藏/球不可见时不换帧，省电；唤回后从当前帧继续。
+        if (!strongSelf.idleHidden && strongSelf.ball.alpha > 0.01) {
+            strongSelf.petFrameIndex =
+                (strongSelf.petFrameIndex + 1) %
+                    strongSelf.petFrames.count;
+            strongSelf.petImageView.image =
+                strongSelf.petFrames[strongSelf.petFrameIndex];
+        }
+        [strongSelf schedulePetFrame];
+    }];
 }
 
 - (void)applyBallAlphaAnimated:(BOOL)animated {

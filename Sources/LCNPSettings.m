@@ -6,6 +6,7 @@
 #import "LCNPSettings.h"
 #import "LCNPDesktop.h"
 #import "LCNPFloatingBall.h"
+#import "LCNPPet.h"
 #import "LCNPGuest.h"
 #import <objc/message.h>
 #import <dlfcn.h>
@@ -3877,7 +3878,7 @@ titleForFooterInSection:(NSInteger)section {
             LCNPConfigureNativeCell(cell,
                 LCNPSymbolSquareImage(@"arrow.triangle.2.circlepath",
                     [UIColor systemBlueColor]),
-                @"自动检查更新", @"打开桌面时自动检查，有新版弹窗提醒");
+                @"自动检查更新", @"打开桌面时自动检查；关后藏更新角标与更新页下拉刷新，手动检查仍可用");
             UISwitch *toggle = [[UISwitch alloc] init];
             toggle.on = [self autoCheckUpdateEnabled];
             [toggle addTarget:self action:@selector(handleAutoCheckSwitch:)
@@ -4840,6 +4841,10 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [defaults setBool:sender.isOn forKey:
         [LCNPDefaultsPrefix stringByAppendingString:@"update.autoCheck"]];
     [defaults synchronize];
+    // 关后桌面/更新页角标与更新页下拉刷新一并隐藏，重开恢复；
+    // 发源版本通知让桌面图标与更新页立刻按新开关刷新显隐。
+    [[NSNotificationCenter defaultCenter]
+        postNotificationName:@"LCNPSourceVersionsUpdated" object:nil];
 }
 - (NSString *)skippedUpdateVersion {
     NSString *version = [[LCNPEnv pluginDefaults] stringForKey:
@@ -5803,24 +5808,34 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
             return [NSURL fileURLWithPath:loadedPath];
         }
     }
-    for (NSURL *directory in [self updateTweakDirectoryURLs]) {
-        NSArray<NSURL *> *entries = [fileManager
-            contentsOfDirectoryAtURL:directory
-          includingPropertiesForKeys:nil options:0 error:NULL];
-        NSURL *fallback = nil;
-        NSString *preferredName = [NSString stringWithFormat:
-            @"LC-iOSNative_v%@.dylib", LCNPVersion];
-        for (NSURL *entry in entries) {
-            NSString *name = entry.lastPathComponent;
-            NSString *base = [name hasSuffix:@".disabled"]
-                ? [name substringToIndex:name.length - @".disabled".length]
-                : name;
-            if (![base hasPrefix:@"LC-iOSNative"] ||
-                ![base.lowercaseString hasSuffix:@".dylib"]) continue;
-            if ([base isEqualToString:preferredName]) {
-                return entry;
+    // 兜底扫描三种放法：新版 LC 宿主插件在 Tweaks/UIAddOns、
+    // 客体全局在 Tweaks/global、旧版 LC 在 Tweaks 根目录。
+    // dladdr 认不到时按 UIAddOns → 根目录 → global 顺序找，
+    // 文件名带当前版本号的优先。
+    NSString *preferredName = [NSString stringWithFormat:
+        @"LC-iOSNative_v%@.dylib", LCNPVersion];
+    NSURL *fallback = nil;
+    for (NSString *layout in @[@"UIAddOns", @"", @"global"]) {
+        for (NSURL *root in [self updateTweakDirectoryURLs]) {
+            NSURL *directory = layout.length > 0
+                ? [root URLByAppendingPathComponent:layout isDirectory:YES]
+                : root;
+            NSArray<NSURL *> *entries = [fileManager
+                contentsOfDirectoryAtURL:directory
+              includingPropertiesForKeys:nil options:0 error:NULL];
+            for (NSURL *entry in entries) {
+                NSString *name = entry.lastPathComponent;
+                NSString *base = [name hasSuffix:@".disabled"]
+                    ? [name substringToIndex:
+                        name.length - @".disabled".length]
+                    : name;
+                if (![base hasPrefix:@"LC-iOSNative"] ||
+                    ![base.lowercaseString hasSuffix:@".dylib"]) {
+                    continue;
+                }
+                if ([base isEqualToString:preferredName]) return entry;
+                if (fallback == nil) fallback = entry;
             }
-            if (fallback == nil) fallback = entry;
         }
         if (fallback != nil) return fallback;
     }
@@ -6234,21 +6249,32 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
                         [NSData dataWithContentsOfURL:sourceFile]];
                 }
             }
-            // 双目录都落新版（私有 Documents/Tweaks 是原生模块页
-            // 与宿主自加载认的那份，应用组是共享客体那份）：逐目录
-            // 复制到唯一临时名再 rename 原子覆盖，绝不先删后拷；
-            // 另一目录原本没有也补齐，免得重启后模块页看不到。
+            // 只落与当前放法同布局的目录（UIAddOns/global/根目录
+            // 三种放法各归各）：私有与应用组两边同布局各落一份，
+            // 不往其他布局塞副本，免得新版 LC 重复加载或旧副本
+            // 顶掉新版。逐目录复制到唯一临时名再 rename 原子
+            // 覆盖，绝不先删后拷。
+            NSURL *destinationDirectory =
+                [destination URLByDeletingLastPathComponent];
+            NSString *layout = @"";
+            for (NSString *candidate in @[@"UIAddOns", @"global"]) {
+                if ([destinationDirectory.lastPathComponent
+                        isEqualToString:candidate]) {
+                    layout = candidate;
+                    break;
+                }
+            }
             NSMutableArray<NSURL *> *directories = [NSMutableArray array];
-            for (NSURL *directory in
+            [directories addObject:destinationDirectory];
+            for (NSURL *root in
                  [strongSelf updateTweakDirectoryURLs]) {
+                NSURL *directory = layout.length > 0
+                    ? [root URLByAppendingPathComponent:layout
+                                            isDirectory:YES]
+                    : root;
                 if (![directories containsObject:directory]) {
                     [directories addObject:directory];
                 }
-            }
-            NSURL *destinationDirectory =
-                [destination URLByDeletingLastPathComponent];
-            if (![directories containsObject:destinationDirectory]) {
-                [directories insertObject:destinationDirectory atIndex:0];
             }
             BOOL nativePlaced = NO;
             BOOL anyPlaced = NO;
@@ -6353,13 +6379,18 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
                         @"旧版本已备份到：\n%@\n\n", backupPath] : @"";
                 LCNPShowAlert(strongSelf, @"需要手动签名",
                     [NSString stringWithFormat:
-                        @"新版本已替换到 Tweaks，但当前环境没有自动签名。"
-                        @"\n\n%@请打开 LiveContainer → Tweaks：\n"
+                        @"新版本已替换到 Tweaks%@，但当前环境没有自动签名。"
+                        @"\n\n%@请打开 LiveContainer → 模块%@：\n"
                         @"1. 点击右上角签名按钮\n"
                         @"2. 选中 %@ 完成签名\n"
                         @"3. 完全退出并重新打开 LC\n\n"
                         @"签名完成前，新版本不会被加载。",
-                        backupText, targetName]);
+                        layout.length > 0
+                            ? [@"/" stringByAppendingString:layout] : @"",
+                        backupText,
+                        layout.length > 0
+                            ? [@" → " stringByAppendingString:layout] : @"",
+                        targetName]);
             }
         });
     };
@@ -7157,16 +7188,19 @@ didFinishPicking:(NSArray<PHPickerResult *> *)results {
     [[LCNPFloatingBallManager sharedManager] applyEnabledSetting];
 }
 
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 3; }
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 4; }
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    return @[@"开关与手势", @"大小与透明度", @"贴边、闲置与红点"][section];
+    return @[@"开关与手势", @"大小与透明度", @"贴边、闲置与红点", @"宠物形象"][section];
 }
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    if (section == 3) {
+        return @"免费下载宠物形象换悬浮球样子，不选还是默认圆球；单击/双击/长按/拖动手势不变。";
+    }
     if (section != 2) return nil;
     return @"闲置隐藏后摸屏幕恢复；红点闪烁为悬浮球中心红点呼吸闪烁。";
 }
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    return [@[@6, @1, @2][section] integerValue];
+    return [@[@6, @1, @2, @1][section] integerValue];
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView
@@ -7209,6 +7243,19 @@ didFinishPicking:(NSArray<PHPickerResult *> *)results {
     }
     if (indexPath.section == 2 && indexPath.row == 1) {
         [self configureBallPairCell:cell leftKind:2 rightKind:3];
+        return cell;
+    }
+    if (indexPath.section == 3) {
+        NSString *petName = [LCNPPet selectedPetName];
+        LCNPConfigureNativeCell(cell,
+            LCNPSymbolSquareImage(@"pawprint.fill",
+                                  [UIColor systemPinkColor]),
+            @"宠物商店",
+            petName.length > 0
+                ? [NSString stringWithFormat:@"当前形象：%@", petName]
+                : @"当前形象：默认圆球，点按免费下载宠物");
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        cell.selectionStyle = UITableViewCellSelectionStyleDefault;
         return cell;
     }
     LCNPConfigureNativeCell(cell,
@@ -7407,6 +7454,17 @@ didFinishPicking:(NSArray<PHPickerResult *> *)results {
 - (void)tableView:(UITableView *)tableView
 didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    if (indexPath.section == 3) {
+        LCNPPetStoreViewController *store =
+            [[LCNPPetStoreViewController alloc] init];
+        [self.navigationController pushViewController:store animated:YES];
+    }
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    // 从宠物商店回来刷新当前形象行。
+    [self.tableView reloadData];
 }
 
 - (void)presentBallOptionKind:(NSInteger)kind
@@ -9347,6 +9405,8 @@ static dispatch_queue_t LCNPAppUpdatesRefreshQueue(void) {
     *rowIconCache;
 @property (nonatomic, strong) NSMutableSet<NSString *> *rowIconLoading;
 @property (nonatomic, strong) NSMutableArray *refreshRerunCompletions;
+/// 下拉刷新控件（关自动检查更新时摘掉，重开装回）。
+@property (nonatomic, strong) UIRefreshControl *pullRefreshControl;
 - (void)lcnp_refreshPageWithCompletion:(void (^)(void))completion;
 - (void)startUpdateRowsRefreshWithCompletions:(NSArray *)completions;
 - (NSDictionary *)computeUpdateRowsForInstalledApps:
@@ -9437,7 +9497,10 @@ static dispatch_queue_t LCNPAppUpdatesRefreshQueue(void) {
     UIRefreshControl *refresh = [[UIRefreshControl alloc] init];
     [refresh addTarget:self action:@selector(handlePullRefresh:)
       forControlEvents:UIControlEventValueChanged];
-    self.tableView.refreshControl = refresh;
+    self.pullRefreshControl = refresh;
+    self.tableView.refreshControl =
+        [LCNPSettingsViewController lcnp_autoCheckUpdateEnabled]
+            ? refresh : nil;
     [self.view addSubview:self.tableView];
 
     [[NSNotificationCenter defaultCenter]
@@ -9452,6 +9515,15 @@ static dispatch_queue_t LCNPAppUpdatesRefreshQueue(void) {
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
+    // 关自动检查更新：下拉刷新隐藏、顶栏角标隐藏；重开恢复。
+    BOOL autoCheck =
+        [LCNPSettingsViewController lcnp_autoCheckUpdateEnabled];
+    self.tableView.refreshControl = autoCheck
+        ? self.pullRefreshControl : nil;
+    if (!autoCheck) {
+        UILabel *badge = (UILabel *)[self.topBarView viewWithTag:4];
+        badge.hidden = YES;
+    }
     [self.progressTickTimer invalidate];
     __weak typeof(self) weakSelf = self;
     self.progressTickTimer = [NSTimer
@@ -9708,7 +9780,8 @@ static dispatch_queue_t LCNPAppUpdatesRefreshQueue(void) {
                 UILabel *badge =
                     (UILabel *)[self.topBarView viewWithTag:4];
                 NSInteger count = [self availableUpdateCount];
-                badge.hidden = count <= 0;
+                badge.hidden = count <= 0 ||
+                    ![LCNPSettingsViewController lcnp_autoCheckUpdateEnabled];
                 badge.text = count > 99 ? @"99"
                     : [NSString stringWithFormat:@"%ld", (long)count];
                 [self.topBarView bringSubviewToFront:badge];
@@ -10729,7 +10802,8 @@ heightForRowAtIndexPath:(NSIndexPath *)indexPath {
                 UILabel *badge = (UILabel *)[strongSelf.topBarView
                     viewWithTag:4];
                 NSInteger count = [strongSelf availableUpdateCount];
-                badge.hidden = count <= 0;
+                badge.hidden = count <= 0 ||
+                    ![LCNPSettingsViewController lcnp_autoCheckUpdateEnabled];
                 badge.text = count > 99 ? @"99"
                     : [NSString stringWithFormat:@"%ld", (long)count];
                 [strongSelf updateAllUpdatesButtonTitle];
