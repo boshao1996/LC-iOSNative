@@ -44,6 +44,7 @@ static void LCNPEntryAttempt(void) {
             return;
         }
         if ([LCNPEnv isClassicGuestProcess]) {
+            [LCNPLog breadcrumb:@"单任务客体进程，安装悬浮球"];
             [LCNPGuestManager startGuestVideoAutoPauseClassic:YES];
             [LCNPGuestManager startBackgroundKeepAlive];
             [[LCNPFloatingBallManager sharedManager] installClassicFloatingBall];
@@ -76,8 +77,8 @@ static void LCNPEntryAttempt(void) {
 __attribute__((constructor))
 static void LCNPEntryPoint(void) {
     @try {
-        // 防重复安装守卫：本插件不再往 global 复制重复份，正常
-        // 只在 UIAddOns 加载一份；用户手动在别的文件夹又放一份
+        // 防重复安装守卫：宿主在 UIAddOns 加载一份，单任务球
+        // 靠宿主同步到 global 的副本在客体进程加载；手动多放一份
         // 时宿主两份都会被 TweakLoader 加载。类表里登记的是先
         // 加载那份，后加载这份的类与登记类不在同一镜像时直接
         // 跳过，免桌面/监控/钩子装两遍。

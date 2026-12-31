@@ -11512,7 +11512,7 @@ static NSString *LCNPModuleIdentityKey(NSString *name) {
     (void (^)(NSArray<NSString *> *syncFailed))completion;
 - (void)startModuleSyncWithCompletions:(NSArray *)completions;
 - (NSArray<NSString *> *)performSyncModuleMirrors;
-- (void)removeSelfPluginFromGlobalFolders:(NSArray<NSURL *> *)directories;
+- (void)syncSelfPluginToGlobalFolders:(NSArray<NSURL *> *)directories;
 - (BOOL)alignModuleFolderContentsNativeURL:(NSURL *)nativeURL
                                 sharedURL:(NSURL *)sharedURL;
 - (BOOL)syncModuleFoldersNativeDirectory:(NSURL *)nativeDirectory
@@ -12746,56 +12746,103 @@ static NSString *LCNPModuleIdentityKey(NSString *name) {
 /// 应用组旧版一并换掉。返回同步失败的模块名，调用方上报。
 /// 只在 LCNPModuleSyncQueue 上跑（哈希/复制耗时），不要主线程直调，
 /// 入口走 syncModuleMirrorsAsyncWithCompletion:。
-/// 不再往 global 复制本插件：悬浮球闲置隐藏摸任意处唤回已改
-/// 宿主全屏悬浮窗口 hitTest 旁听（触摸穿透客体），不需要客体
-/// 进程加载本插件发通知。大哥不要新建文件夹重复插件，旧版
-/// 同步进双目录 global 的本插件副本在这里清掉，global 空了
-/// 一并删文件夹；其他 global 插件不动。根/UIAddOns 没有本
-/// 插件时不删 global 那份，免把唯一一份清掉插件消失。
-- (void)removeSelfPluginFromGlobalFolders:(NSArray<NSURL *> *)directories {
+/// 单任务（经典）客体是独立进程，只加载 Tweaks/global 与应用
+/// 文件夹插件，UIAddOns 宿主插件不进客体进程，球无从建。
+/// 宿主把自己同步一份到双目录 global，客体入口走经典分支
+/// 建球；多任务客体只旁听触摸，宿主桌面不重复加载。
+/// 以宿主副本哈希记账：LC 给 global 副本重签后内容变化也
+/// 不反复回拷，宿主换新版才重新同步。global 里本插件别名
+/// 只留 LC-iOSNative.dylib 一份，其他 global 插件不动。
+- (void)syncSelfPluginToGlobalFolders:(NSArray<NSURL *> *)directories {
     @try {
         if (directories.count == 0) return;
         NSFileManager *fileManager = [NSFileManager defaultManager];
-        BOOL hasHostCopy = NO;
+        NSURL *hostCopy = nil;
+        NSDate *hostCopyDate = nil;
         for (NSURL *root in directories) {
-            for (NSString *sub in @[@"", @"UIAddOns"]) {
+            for (NSString *sub in @[@"UIAddOns", @""]) {
                 NSURL *directory = sub.length > 0
                     ? [root URLByAppendingPathComponent:sub isDirectory:YES]
                     : root;
                 for (NSURL *entry in [fileManager
                          contentsOfDirectoryAtURL:directory
-                       includingPropertiesForKeys:nil
+                       includingPropertiesForKeys:
+                           @[NSURLContentModificationDateKey]
                                           options:0 error:NULL]) {
-                    if (LCNPIsSelfModuleName(entry.lastPathComponent)) {
-                        hasHostCopy = YES;
+                    NSString *name = entry.lastPathComponent;
+                    if (!LCNPIsSelfModuleName(name) ||
+                        [name hasSuffix:@".disabled"]) {
+                        continue;
+                    }
+                    NSDate *date = nil;
+                    [entry getResourceValue:&date
+                                     forKey:NSURLContentModificationDateKey
+                                      error:NULL];
+                    BOOL prefer = hostCopy == nil ||
+                        [sub isEqualToString:@"UIAddOns"];
+                    if (prefer &&
+                        (hostCopyDate == nil || date == nil ||
+                         [date compare:hostCopyDate] != NSOrderedAscending ||
+                         [sub isEqualToString:@"UIAddOns"])) {
+                        hostCopy = entry;
+                        hostCopyDate = date;
                     }
                 }
             }
         }
-        if (!hasHostCopy) return;
+        if (hostCopy == nil) return;
+        NSString *hostHash = [self moduleContentHashAtURL:hostCopy];
+        if (hostHash.length == 0) return;
+        NSString *hashKey = [LCNPDefaultsPrefix
+            stringByAppendingString:@"globalSync.sourceHash"];
+        NSUserDefaults *defaults = [LCNPEnv pluginDefaults];
+        BOOL recorded = [[defaults stringForKey:hashKey]
+            isEqualToString:hostHash];
+        BOOL copied = NO;
         for (NSURL *root in directories) {
-            for (NSString *sub in @[@"global", @"global.disabled"]) {
-                NSURL *global = [root URLByAppendingPathComponent:sub
-                                                      isDirectory:YES];
-                BOOL removedSelf = NO;
-                for (NSURL *entry in [fileManager
-                         contentsOfDirectoryAtURL:global
-                       includingPropertiesForKeys:nil
-                                          options:0 error:NULL]) {
-                    if (LCNPIsSelfModuleName(entry.lastPathComponent) &&
-                        [fileManager removeItemAtURL:entry error:NULL]) {
-                        removedSelf = YES;
-                    }
-                }
-                // 只在刚清掉本插件且文件夹已空时删文件夹：
-                // LC/用户自己的 global 内容绝不动。
-                if (removedSelf &&
-                    [fileManager contentsOfDirectoryAtPath:global.path
-                                                     error:NULL].count == 0) {
-                    [fileManager removeItemAtURL:global error:NULL];
+            NSURL *global = [root URLByAppendingPathComponent:@"global"
+                                                  isDirectory:YES];
+            [fileManager createDirectoryAtURL:global
+                  withIntermediateDirectories:YES
+                                   attributes:nil error:NULL];
+            NSURL *target = [global URLByAppendingPathComponent:
+                @"LC-iOSNative.dylib"];
+            for (NSURL *entry in [fileManager
+                     contentsOfDirectoryAtURL:global
+                   includingPropertiesForKeys:nil
+                                      options:0 error:NULL]) {
+                if (LCNPIsSelfModuleName(entry.lastPathComponent) &&
+                    ![entry.lastPathComponent
+                        isEqualToString:@"LC-iOSNative.dylib"]) {
+                    [fileManager removeItemAtURL:entry error:NULL];
                 }
             }
+            if (recorded &&
+                [fileManager fileExistsAtPath:target.path]) {
+                continue;
+            }
+            NSURL *temporary = [global URLByAppendingPathComponent:
+                @"LC-iOSNative.dylib.syncing"];
+            [fileManager removeItemAtURL:temporary error:NULL];
+            if (![fileManager copyItemAtURL:hostCopy
+                                      toURL:temporary error:NULL]) {
+                continue;
+            }
+            [fileManager removeItemAtURL:target error:NULL];
+            if ([fileManager moveItemAtURL:temporary
+                                     toURL:target error:NULL]) {
+                copied = YES;
+            } else {
+                [fileManager removeItemAtURL:temporary error:NULL];
+            }
         }
+        if (copied || recorded) {
+            [defaults setObject:hostHash forKey:hashKey];
+            [defaults synchronize];
+        }
+        [LCNPLog breadcrumb:[NSString stringWithFormat:
+            @"单任务悬浮球 global 同步 %@",
+            copied ? @"已更新副本" : @"副本已是当前版"]];
     } @catch (NSException *exception) {
     }
 }
@@ -12816,7 +12863,10 @@ static NSString *LCNPModuleIdentityKey(NSString *name) {
                                           forcedEnabled:nil]) {
             [failed addObject:@"LC-iOSNative.dylib"];
         }
-        if (directories.count < 2) return failed;
+        if (directories.count < 2) {
+            [self syncSelfPluginToGlobalFolders:directories];
+            return failed;
+        }
         NSURL *nativeDirectory = directories.firstObject;
         NSURL *sharedDirectory = directories[1];
         // baseName -> 实际文件名（含 .disabled 后缀区分启停）；
@@ -12973,7 +13023,7 @@ static NSString *LCNPModuleIdentityKey(NSString *name) {
         [self syncModuleFoldersNativeDirectory:nativeDirectory
                               sharedDirectory:sharedDirectory
                                          failed:failed];
-        [self removeSelfPluginFromGlobalFolders:directories];
+        [self syncSelfPluginToGlobalFolders:directories];
     } @catch (NSException *exception) {
     }
     return failed;

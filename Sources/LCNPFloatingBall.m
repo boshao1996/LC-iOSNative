@@ -19,6 +19,7 @@
 #import "LCNPGuest.h"
 #import "LCNPSettings.h"
 #import "LCNPPet.h"
+#import "LCNPLog.h"
 #import <QuartzCore/QuartzCore.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
@@ -45,8 +46,8 @@ typedef NS_ENUM(NSInteger, LCNPFloatingButtonEdge) {
 /// 全屏悬浮窗口只在按钮/竖列处接触摸，其余穿透到客体，不挡应用操作。
 /// 穿透前先旁听这一摸：闲置隐藏时窗口不真藏（球 alpha 为 0），
 /// 摸任意处先经本窗口 hitTest 旁听唤回，再返回 nil 把触摸放给
-/// 客体。这样宿主一侧就能唤回，不必把本插件再复制一份进
-/// global 让客体进程加载（大哥不要重复插件/新建文件夹）。
+/// 客体。这样多任务时宿主一侧就能唤回；单任务客体是独立
+/// 进程，靠宿主同步到 global 的副本在客体内建球。
 @interface LCNPFloatingWindow : UIWindow
 @property (nonatomic, weak) UIView *ballView;
 /// 球闲置完全隐藏（alpha 0）：球位触摸仍直达球本体，
@@ -133,8 +134,8 @@ typedef NS_ENUM(NSInteger, LCNPFloatingButtonEdge) {
 /// 闲置隐藏后摸屏幕任意处唤回：全屏悬浮窗口 hitTest 旁听球外
 /// 触摸后返回 nil 穿透客体（见 LCNPFloatingWindow），闲置隐藏
 /// 时窗口不真藏、只把球淡到 alpha 0，宿主一侧即可唤回。
-/// 不再把本插件复制进 global 让客体进程加载发通知——大哥不要
-/// 新建文件夹重复插件。下面的 sendEvent 旁听与 Darwin 通知只作
+/// global 副本只为单任务客体内建球，多任务客体不靠它发
+/// 通知。下面的 sendEvent 旁听与 Darwin 通知只作
 /// 兜底：桌面触摸、经典客体、用户手动把插件放进客体文件夹时
 /// 仍能唤回；不拦截、不改事件，不挡客体触摸。
 @interface UIApplication (LCNPFloatingButtonTouch)
@@ -157,6 +158,7 @@ static IMP LCNPFloatingBallOriginalSendEventIMP = NULL;
 @property (nonatomic, strong) LCNPBallView *ball;
 @property (nonatomic, assign) BOOL classicMode;
 @property (nonatomic, assign) BOOL classicInstallRequested;
+@property (nonatomic, assign) NSInteger classicInstallAttempts;
 @property (nonatomic, assign) BOOL observingActive;
 @property (nonatomic, assign) BOOL enabledCached;
 @property (nonatomic, assign) BOOL idleHidden;
@@ -306,6 +308,18 @@ static IMP LCNPFloatingBallOriginalSendEventIMP = NULL;
                          object:nil];
             }
             [self refreshVisibility];
+            if (self.window == nil && self.classicInstallAttempts < 20) {
+                // 客体场景未激活时 ensureWindow 建不了窗，只靠
+                // DidBecomeActive 可能错过：半秒一重试约 10 秒。
+                self.classicInstallAttempts += 1;
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                             (int64_t)(0.5 * NSEC_PER_SEC)),
+                               dispatch_get_main_queue(), ^{
+                    [self installClassicFloatingBall];
+                });
+            } else if (self.window != nil) {
+                [LCNPLog breadcrumb:@"单任务客体悬浮球已显示"];
+            }
         } @catch (NSException *exception) {
         }
     });
@@ -375,7 +389,7 @@ static IMP LCNPFloatingBallOriginalSendEventIMP = NULL;
         // 客体轮询不能把闲置隐藏的按钮顶回来，只有摸屏才唤回。
         // 窗口不真藏：球 alpha 为 0 看不见，窗口留着在 hitTest
         // 旁听摸任意处唤回（触摸穿透不挡客体），不靠客体进程
-        // 加载本插件发通知，也就不必往 global 复制重复插件。
+        // 加载本插件发通知。
         self.window.alpha = 1.0;
         [self applyIdleWakeCaptureBackground];
         self.window.hidden = NO;
