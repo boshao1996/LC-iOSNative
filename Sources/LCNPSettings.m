@@ -12759,6 +12759,7 @@ static NSString *LCNPModuleIdentityKey(NSString *name) {
 /// 不反复回拷，宿主换新版才重新同步。global 里本插件别名
 /// 只留 LC-iOSNative.dylib 一份，其他 global 插件不动。
 - (void)syncSelfPluginToGlobalFolders:(NSArray<NSURL *> *)directories {
+    static BOOL globalSyncInFlight = NO;
     @try {
         if (directories.count == 0) return;
         // 保守门控（#242 卡死修复）：只有用户明确关了多任务
@@ -12766,7 +12767,6 @@ static NSString *LCNPModuleIdentityKey(NSString *name) {
         // 着时清掉 global 本插件副本，恢复 #241 行为，宿主与
         // 多任务客体不重复加载本插件。防重入：同步中再进来
         // 直接返回，宁可球晚出现不可卡死。
-        static BOOL globalSyncInFlight = NO;
         @synchronized ([LCNPModulesViewController class]) {
             if (globalSyncInFlight) return;
             globalSyncInFlight = YES;
