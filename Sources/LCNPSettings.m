@@ -3554,7 +3554,7 @@ titleForFooterInSection:(NSInteger)section {
             return @"导入证书后应用以该证书签名，无需 JIT 即可启动；与 LC 原生设置共用同一份证书。";
         }
         if (section == 1) {
-            return @"通过多任务模式可以同时打开多个 App。";
+            return @"通过多任务模式可以同时打开多个 App。开关下次启动应用时生效，已运行的应用不变；关闭默认多任务后新启动的应用为单窗口。";
         }
         if (section == 3) {
             return @"与 LC 原生设置共用同一套 JIT 配置。";
@@ -8564,10 +8564,37 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
         ? [value boolValue] : [row[@"default"] boolValue];
 }
 - (void)setValue:(id)value forRow:(NSDictionary *)row {
+    NSString *key = row[@"key"];
+    // 多任务三键宿主读域各版本不一（standard/应用组都有读的），
+    // 只写单域另一域旧值会让开关看起来没反应：多域同步写，
+    // 并打用户已设标记，插件启动兜底不再把关闭写回开启。
+    static NSSet<NSString *> *multitaskKeys = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        multitaskKeys = [NSSet setWithArray:@[
+            @"LCLaunchInMultitaskMode",
+            @"LCLaunchMultitaskMaximized", @"LCMultitaskMode"]];
+    });
+    if ([multitaskKeys containsObject:key]) {
+        for (NSUserDefaults *defaults in
+             @[[NSUserDefaults standardUserDefaults],
+               [LCNPEnv pluginDefaults]]) {
+            if (value != nil) [defaults setObject:value forKey:key];
+            else [defaults removeObjectForKey:key];
+            [defaults synchronize];
+        }
+        [LCNPEnv markMultitaskSettingUserSetForKey:key];
+        [LCNPLog breadcrumb:[NSString stringWithFormat:
+            @"高级设置 %@=%@（已标记用户设定，下次启动应用生效）",
+            key, value]];
+        return;
+    }
     NSUserDefaults *defaults = [self defaultsForStore:row[@"store"]];
-    if (value != nil) [defaults setObject:value forKey:row[@"key"]];
-    else [defaults removeObjectForKey:row[@"key"]];
+    if (value != nil) [defaults setObject:value forKey:key];
+    else [defaults removeObjectForKey:key];
     [defaults synchronize];
+    [LCNPLog breadcrumb:[NSString stringWithFormat:
+        @"高级设置 %@=%@", key, value]];
 }
 
 - (NSDictionary *)toggleRow:(NSString *)title detail:(NSString *)detail
@@ -8588,9 +8615,9 @@ didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     // 终止后自动重启应用（跳过终止提示开时）→ 底部窗口栏 →
     // 重定向URL到LiveContainer → 快捷栏宽度。
     // 键名与存域照原生（前两开关 standard、模式与其余 group），
-    // 与原生设置同一套数据。插件桌面启动仍会把虚拟窗口/
-    // 默认多任务/默认最大化写回（桌面与切换卡只在虚拟窗口
-    // 最大化下成立），关掉后下次进桌面恢复开启。
+    // 与原生设置同一套数据。用户在此改过的多任务三键打标记，
+    // 插件启动兜底尊重选择不再写回；未改过仍默认虚拟窗口/
+    // 默认多任务/默认最大化（桌面与切换卡的最佳形态）。
     NSMutableArray<NSDictionary *> *multitaskRows = [NSMutableArray array];
     NSInteger multitaskMode = [[self defaultsForStore:@"group"]
         integerForKey:@"LCMultitaskMode"];

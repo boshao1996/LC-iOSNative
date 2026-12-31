@@ -213,8 +213,11 @@ BOOL LCNPInstanceMethodSignatureMatches(Class _Nullable cls,
 /// 再把 LCMultitaskMode 写 0（虚拟窗口）：桌面/切换卡/最大化只在
 /// 虚拟窗口成立，原生窗口模式下客体不归插件管。只在插件桌面
 /// 启动应用前传 YES，宿主入口传 NO 不改用户模式选择。
-/// 多任务模式/默认多任务/默认最大化/隐藏折叠 Dock 四项由插件
-/// 固定写回，原生设置不再提供入口（改了也会被写回）。
+/// 用户在高级设置里明确改过的多任务键（LCLaunchInMultitaskMode/
+/// LCLaunchMultitaskMaximized/LCMultitaskMode）打标记，兜底写回
+/// 必须尊重用户选择，不再覆盖；未改过的键仍按桌面默认兜底。
++ (void)markMultitaskSettingUserSetForKey:(NSString *)key;
++ (BOOL)multitaskSettingUserSetForKey:(NSString *)key;
 + (void)ensureMultitaskLaunchDefaultsWithVirtualWindow:(BOOL)virtualWindow;
 
 /// 前台 UIWindowScene，取不到返回 nil。

@@ -3094,6 +3094,29 @@ static id LCNPAppInfoInitSwizzled(id target, SEL selector, id bundlePath) {
     return [NSUserDefaults standardUserDefaults];
 }
 
++ (void)markMultitaskSettingUserSetForKey:(NSString *)key {
+    @try {
+        NSString *marker = [@"LCNP.multitask.userSet."
+            stringByAppendingString:key ?: @""];
+        [[self pluginDefaults] setBool:YES forKey:marker];
+        [[self pluginDefaults] synchronize];
+        [[NSUserDefaults standardUserDefaults] setBool:YES
+                                                forKey:marker];
+        [[NSUserDefaults standardUserDefaults] synchronize];
+    } @catch (NSException *exception) {}
+}
+
++ (BOOL)multitaskSettingUserSetForKey:(NSString *)key {
+    @try {
+        NSString *marker = [@"LCNP.multitask.userSet."
+            stringByAppendingString:key ?: @""];
+        return [[self pluginDefaults] boolForKey:marker] ||
+            [[NSUserDefaults standardUserDefaults] boolForKey:marker];
+    } @catch (NSException *exception) {
+        return NO;
+    }
+}
+
 + (void)ensureMultitaskLaunchDefaultsWithVirtualWindow:(BOOL)virtualWindow {
     // 桌面启动(YES)每次廉价复查四键：进程存活期间原生设置
     // 改了多任务键，下次启动也要写回；只有真变了才 synchronize，
@@ -3130,17 +3153,23 @@ static id LCNPAppInfoInitSwizzled(id target, SEL selector, id bundlePath) {
         for (NSUserDefaults *defaults in domains) {
             @try {
                 BOOL changed = NO;
-                if (![defaults boolForKey:@"LCLaunchInMultitaskMode"]) {
+                // 用户在高级设置改过的键不写回（关闭多任务必须生效）。
+                if (![self multitaskSettingUserSetForKey:
+                        @"LCLaunchInMultitaskMode"] &&
+                    ![defaults boolForKey:@"LCLaunchInMultitaskMode"]) {
                     [defaults setBool:YES
                                forKey:@"LCLaunchInMultitaskMode"];
                     changed = YES;
                 }
-                if (![defaults boolForKey:@"LCLaunchMultitaskMaximized"]) {
+                if (![self multitaskSettingUserSetForKey:
+                        @"LCLaunchMultitaskMaximized"] &&
+                    ![defaults boolForKey:@"LCLaunchMultitaskMaximized"]) {
                     [defaults setBool:YES
                                forKey:@"LCLaunchMultitaskMaximized"];
                     changed = YES;
                 }
                 if (virtualWindow &&
+                    ![self multitaskSettingUserSetForKey:@"LCMultitaskMode"] &&
                     [defaults integerForKey:@"LCMultitaskMode"] != 0) {
                     [defaults setInteger:0 forKey:@"LCMultitaskMode"];
                     changed = YES;
