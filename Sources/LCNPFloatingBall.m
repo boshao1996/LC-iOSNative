@@ -245,6 +245,12 @@ static IMP LCNPFloatingBallOriginalSendEventIMP = NULL;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
         manager = [[LCNPFloatingBallManager alloc] init];
+        // 回前台恢复宠物帧（后台停帧省电，见 schedulePetFrame）。
+        [[NSNotificationCenter defaultCenter]
+            addObserver:manager
+               selector:@selector(handleDidBecomeActive)
+                   name:UIApplicationDidBecomeActiveNotification
+                 object:nil];
         NSUserDefaults *defaults = [LCNPEnv pluginDefaults];
         id edge = [defaults objectForKey:
             [LCNPDefaultsPrefix stringByAppendingString:@"floatingButton.edge"]];
@@ -309,6 +315,7 @@ static IMP LCNPFloatingBallOriginalSendEventIMP = NULL;
     if (self.classicMode && self.classicInstallRequested) {
         [self refreshVisibility];
     }
+    if (self.petActive && !self.idleHidden) [self schedulePetFrame];
 }
 
 - (void)applyEnabledSetting {
@@ -913,6 +920,14 @@ static void LCNPInstallScreenTouchHook(BOOL observeGuestTouch) {
     self.petTimer = nil;
     if (!self.petActive || self.petFrames.count < 2 ||
         UIAccessibilityIsReduceMotionEnabled()) {
+        return;
+    }
+    // 闲置隐藏/切后台停帧不排定时器：旧逻辑隐藏时仍按帧间隔
+    // （最快 0.03 秒）整夜唤醒只为跳过换帧。唤回
+    // wakeFromIdleHidden 与回前台 handleDidBecomeActive 会重排。
+    if (self.idleHidden ||
+        UIApplication.sharedApplication.applicationState !=
+            UIApplicationStateActive) {
         return;
     }
     NSTimeInterval delay = self.petFrameIndex < self.petDelays.count

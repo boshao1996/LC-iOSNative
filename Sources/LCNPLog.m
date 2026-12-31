@@ -24,6 +24,9 @@ static NSUInteger LCNPLogSignalHeaderLength = 0;
 static char LCNPBreadcrumbBuffer[8192] = {0};
 static NSUInteger LCNPBreadcrumbLength = 0;
 static BOOL LCNPLogInstalled = NO;
+// 原信号处置（宿主/系统崩溃处理）：写完日志恢复原处置再 raise，
+// 不吞宿主自己的崩溃处理。信号路径只读静态数组，async-signal-safe。
+static struct sigaction LCNPLogPreviousActions[32];
 
 static NSString *LCNPLogTimestamp(NSDate *date, NSString *format) {
     NSDateFormatter *formatter = [[NSDateFormatter alloc] init];
@@ -160,7 +163,11 @@ static void LCNPLogSignalHandler(int sig) {
         }
         (void)fsync(LCNPLogSignalFD);
     }
-    signal(sig, SIG_DFL);
+    if (sig > 0 && sig < 32) {
+        sigaction(sig, &LCNPLogPreviousActions[sig], NULL);
+    } else {
+        signal(sig, SIG_DFL);
+    }
     raise(sig);
 }
 
@@ -227,7 +234,12 @@ static void LCNPLogExceptionHandler(NSException *exception) {
         memset(&action, 0, sizeof(action));
         action.sa_handler = LCNPLogSignalHandler;
         sigemptyset(&action.sa_mask);
-        sigaction(signals[i], &action, NULL);
+        if (signals[i] > 0 && signals[i] < 32) {
+            sigaction(signals[i], &action,
+                      &LCNPLogPreviousActions[signals[i]]);
+        } else {
+            sigaction(signals[i], &action, NULL);
+        }
     }
     [self breadcrumb:@"插件启动，崩溃日志已装"];
 }

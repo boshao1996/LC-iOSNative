@@ -2315,6 +2315,11 @@ static void LCNPKeepAliveScheduleRetries(void) {
 }
 
 - (void)handleHostDidEnterBackground {
+    // 后台停 2 秒轮询：保活音频让进程不睡时轮询会整夜唤醒
+    // 做客体发现/装饰抑制（后台没界面可藏），纯耗电发热。
+    // 回前台 handleHostDidBecomeActive 重启并立即补一轮。
+    [self.pollTimer invalidate];
+    self.pollTimer = nil;
     // LC 切后台：全部运行客体暂停视频（画中画/AirPlay/纯音乐
     // 由客体侧判定挡住）。切回只恢复仍在前台的那个，保活在
     // 桌面底下的不恢复。
@@ -2325,6 +2330,16 @@ static void LCNPKeepAliveScheduleRetries(void) {
 }
 
 - (void)handleHostDidBecomeActive {
+    if (self.monitoring && self.pollTimer == nil) {
+        [self pollTick];
+        self.pollTimer = [NSTimer scheduledTimerWithTimeInterval:2.0
+                                                          target:self
+                                                        selector:@selector(pollTick)
+                                                        userInfo:nil
+                                                         repeats:YES];
+        [[NSRunLoop mainRunLoop] addTimer:self.pollTimer
+                                  forMode:NSRunLoopCommonModes];
+    }
     // 只恢复已完全进入应用页面的客体；桌面/任务卡盖着的不恢复，
     // 保活在桌面底下的更不恢复（resumeVideoForState 内统一把关）。
     for (LCNPGuestState *state in [self.states copy]) {

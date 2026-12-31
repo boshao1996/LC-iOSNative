@@ -2733,10 +2733,8 @@ static NSString *LCNPGitHubProxyCurrentDetail(void) {
         }
         [weakSelf.tableView reloadData];
     });
-    // 进页自动测速：不等远程列表，现有全量列表立即逐个测。
-    dispatch_async(dispatch_get_main_queue(), ^{
-        [weakSelf handleSpeedTest];
-    });
+    // 不进页自动全量测速（几十条并发探活耗电发热）：点右上角
+    // 「测速」手动触发；列表先显上次测速结果排序。
 }
 
 - (void)viewWillAppear:(BOOL)animated {
@@ -2831,7 +2829,7 @@ titleForFooterInSection:(NSInteger)section {
     if (self.listFailed) {
         return @"远程列表拉取失败，先显示内置全量代理；测速照常进行。";
     }
-    return [NSString stringWithFormat:@"共 %ld 条代理，进页自动测速排序。",
+    return [NSString stringWithFormat:@"共 %ld 条代理，点右上角测速后按速度排序。",
         (long)[self visibleProxies].count];
 }
 
