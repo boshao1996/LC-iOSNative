@@ -3710,23 +3710,11 @@ static id LCNPAppInfoInitSwizzled(id target, SEL selector, id bundlePath) {
         [self releaseInterfaceOrientationRestriction];
         return;
     }
-    if (maximized &&
-        UIDevice.currentDevice.userInterfaceIdiom ==
-            UIUserInterfaceIdiomPhone &&
-        (mask & UIInterfaceOrientationMaskLandscape) == 0) {
-        // 竖屏声明应用的视频全屏靠播放器转横屏：最大化窗口
-        // 补横屏让宿主场景随设备转，转回竖屏自动恢复；
-        // 用户明确竖屏锁定则不补，尊重锁定。
-        NSInteger lock = [[self appInfoDictionaryForApp:app]
-            [@"LCOrientationLock"] integerValue];
-        if (lock != 2) {
-            mask |= UIInterfaceOrientationMaskLandscape;
-            [LCNPLog breadcrumb:[NSString stringWithFormat:
-                @"最大化客体方向补横屏 %@ 掩码 %lu",
-                app.displayName ?: app.folderName ?: @"?",
-                (unsigned long)mask]];
-        }
-    }
+    // 紧急回退补横屏（#241 起）：竖屏声明应用掩码补到 26 后
+    // LC 3.8.18 多任务客体橙屏一闪退出、应用打不开（真机
+    // 面包屑掩码 2→26 后客体即没）。先保应用能打开，掩码
+    // 只用客体声明；多任务横屏旋转另找安全办法。
+    (void)maximized;
     [self applyDesiredOrientationMask:mask requestGeometry:YES];
 }
 

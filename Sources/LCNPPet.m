@@ -92,12 +92,18 @@ static NSString *LCNPPetRootDirectory(void) {
         }
         if (root.length == 0) root = LCNPPetDocumentsRootDirectory();
         cachedRoot = [root copy];
-        // 旧版形象在宿主 Documents：宿主上下文首次解析时整目录
-        // 迁到应用组（客体 Documents 为空、迁不到也不报错，
-        // 宿主下次启动补迁）。只迁缺失项，不覆盖新数据。
+        // 旧版形象在宿主 Documents：仅宿主进程、后台异步迁到
+        // 应用组，绝不在启动/首帧路径同步拷贝阻塞。客体不迁
+        // （其 Documents 为空），迁移完成前读取回落旧位置。
+        // 只迁缺失项，不覆盖新数据。
         NSString *legacy = LCNPPetDocumentsRootDirectory();
-        if (cachedRoot.length > 0 && legacy.length > 0 &&
-            ![cachedRoot isEqualToString:legacy]) {
+        NSString *rootCopy = [cachedRoot copy];
+        if (rootCopy.length > 0 && legacy.length > 0 &&
+            ![rootCopy isEqualToString:legacy] &&
+            [LCNPEnv isHostProcess]) {
+          dispatch_async(dispatch_get_global_queue(
+              QOS_CLASS_UTILITY, 0), ^{
+            NSString *cachedRoot = rootCopy;
             NSFileManager *fm = [NSFileManager defaultManager];
             NSArray<NSString *> *items =
                 [fm contentsOfDirectoryAtPath:legacy error:NULL];
@@ -118,6 +124,7 @@ static NSString *LCNPPetRootDirectory(void) {
                 [LCNPLog breadcrumb:
                     @"宠物形象已迁移到应用组容器（客体可读）"];
             }
+          });
         }
     });
     return cachedRoot;

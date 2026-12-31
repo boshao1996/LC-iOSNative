@@ -11533,12 +11533,10 @@ static NSString *LCNPModuleIdentityKey(NSString *name) {
     dispatch_once(&onceToken, ^{
         startupSyncController = [[LCNPModulesViewController alloc] init];
     });
-    // 延后启动同步，不与宿主启动/桌面建立抢主线程与文件锁。
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
-                                 (int64_t)(2.0 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        [startupSyncController syncModuleMirrorsAsyncWithCompletion:nil];
-    });
+    // 启动同步走后台串行队列不阻塞主线程；不延后：global
+    // 本插件旧副本必须赶在用户点应用前清掉，延后窗口里客体
+    // 加载旧副本会橙屏一闪退出（#246 真机实证）。
+    [startupSyncController syncModuleMirrorsAsyncWithCompletion:nil];
 }
 
 - (instancetype)init {
@@ -12778,8 +12776,13 @@ static NSString *LCNPModuleIdentityKey(NSString *name) {
                 }
             }
         }
-        if (!hasHostCopy) return;
+        if (!hasHostCopy) {
+            [LCNPLog breadcrumb:
+                @"global 清理跳过：未找到宿主副本"];
+            return;
+        }
         BOOL removed = NO;
+        BOOL removeFailed = NO;
         for (NSURL *root in directories) {
             for (NSString *sub in @[@"global", @"global.disabled"]) {
                 NSURL *global = [root URLByAppendingPathComponent:sub
@@ -12788,15 +12791,23 @@ static NSString *LCNPModuleIdentityKey(NSString *name) {
                          contentsOfDirectoryAtURL:global
                        includingPropertiesForKeys:nil
                                           options:0 error:NULL]) {
-                    if (LCNPIsSelfModuleName(entry.lastPathComponent) &&
-                        [fileManager removeItemAtURL:entry error:NULL]) {
+                    if (!LCNPIsSelfModuleName(entry.lastPathComponent)) {
+                        continue;
+                    }
+                    if ([fileManager removeItemAtURL:entry error:NULL]) {
                         removed = YES;
+                    } else {
+                        removeFailed = YES;
                     }
                 }
             }
         }
         if (removed) {
             [LCNPLog breadcrumb:@"global 本插件副本已清，保应用打开"];
+        }
+        if (removeFailed) {
+            [LCNPLog breadcrumb:
+                @"global 本插件副本删除失败，客体可能仍闪退"];
         }
     } @catch (NSException *exception) {
     }
@@ -12812,6 +12823,12 @@ static NSString *LCNPModuleIdentityKey(NSString *name) {
             [fileManager createDirectoryAtURL:directory
                   withIntermediateDirectories:YES attributes:nil error:NULL];
         }
+        // 第一优先清 global 本插件旧副本（#242 同步残留）：客体
+        // 加载它会启动闪退。必须排在去重/镜像/文件夹同步之前，
+        // 那些要哈希拷贝耗时，排最后用户点应用时还没清到；
+        // 文件夹同步还会把原生 global 副本补到应用组。结尾再
+        // 清一遍兜底本轮同步中途新出现的副本。
+        [self syncSelfPluginToGlobalFolders:directories];
         // 先清本插件带版本/不带版本别名，再走普通镜像；否则手动
         // 改名后另一目录旧名会被当陌生模块认回来，两份都启用。
         if (![self dedupeSelfModuleAliasesInDirectories:directories
