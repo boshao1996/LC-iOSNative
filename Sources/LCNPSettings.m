@@ -12828,13 +12828,15 @@ static NSString *LCNPModuleIdentityKey(NSString *name) {
             }
         }
         if (hostCopy == nil) return;
-        NSString *hostHash = [self moduleContentHashAtURL:hostCopy];
-        if (hostHash.length == 0) return;
+        // 记账按插件版本号，不比文件哈希：LC 每启动给副本重签，
+        // 签名后哈希/修改时间都变，比哈希会每启动判定需更新、
+        // 反复拷贝触发重载循环（#242 实锤）。同版本 global 副本
+        // 存在就不重拷；升版才重新同步。
         NSString *hashKey = [LCNPDefaultsPrefix
-            stringByAppendingString:@"globalSync.sourceHash"];
+            stringByAppendingString:@"globalSync.version"];
         NSUserDefaults *defaults = [LCNPEnv pluginDefaults];
         BOOL recorded = [[defaults stringForKey:hashKey]
-            isEqualToString:hostHash];
+            isEqualToString:LCNPVersion];
         BOOL copied = NO;
         for (NSURL *root in directories) {
             NSURL *global = [root URLByAppendingPathComponent:@"global"
@@ -12874,7 +12876,7 @@ static NSString *LCNPModuleIdentityKey(NSString *name) {
             }
         }
         if (copied || recorded) {
-            [defaults setObject:hostHash forKey:hashKey];
+            [defaults setObject:LCNPVersion forKey:hashKey];
             [defaults synchronize];
         }
         [LCNPLog breadcrumb:[NSString stringWithFormat:
