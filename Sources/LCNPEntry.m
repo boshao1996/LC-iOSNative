@@ -93,6 +93,17 @@ static void LCNPEntryPoint(void) {
             strcmp(selfInfo.dli_fname, classInfo.dli_fname) != 0) {
             return;
         }
+        // global 副本只供单任务客体建球：宿主进程里被加载到
+        // global 副本时绝不从它运行（防双份桌面/球/定时器，
+        // #242 卡死嫌疑），宿主只认 UIAddOns/根目录那份。
+        // 客体进程（经典/LiveProcess）不受此限。
+        if (dladdr((const void *)LCNPEntryPoint, &selfInfo) &&
+            selfInfo.dli_fname != NULL &&
+            strstr(selfInfo.dli_fname, "/global/") != NULL &&
+            ![LCNPEnv isClassicGuestProcess] &&
+            ![LCNPEnv isLiveProcess]) {
+            return;
+        }
         dispatch_async(dispatch_get_main_queue(), ^{
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
                                          (int64_t)(0.5 * NSEC_PER_SEC)),

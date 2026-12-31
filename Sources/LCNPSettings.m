@@ -11533,7 +11533,12 @@ static NSString *LCNPModuleIdentityKey(NSString *name) {
     dispatch_once(&onceToken, ^{
         startupSyncController = [[LCNPModulesViewController alloc] init];
     });
-    [startupSyncController syncModuleMirrorsAsyncWithCompletion:nil];
+    // 延后启动同步，不与宿主启动/桌面建立抢主线程与文件锁。
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                 (int64_t)(2.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        [startupSyncController syncModuleMirrorsAsyncWithCompletion:nil];
+    });
 }
 
 - (instancetype)init {
@@ -12756,7 +12761,39 @@ static NSString *LCNPModuleIdentityKey(NSString *name) {
 - (void)syncSelfPluginToGlobalFolders:(NSArray<NSURL *> *)directories {
     @try {
         if (directories.count == 0) return;
+        // 保守门控（#242 卡死修复）：只有用户明确关了多任务
+        // 启动（单任务需求确立）才往 global 放副本；多任务开
+        // 着时清掉 global 本插件副本，恢复 #241 行为，宿主与
+        // 多任务客体不重复加载本插件。防重入：同步中再进来
+        // 直接返回，宁可球晚出现不可卡死。
+        static BOOL globalSyncInFlight = NO;
+        @synchronized ([LCNPModulesViewController class]) {
+            if (globalSyncInFlight) return;
+            globalSyncInFlight = YES;
+        }
+        @try {
         NSFileManager *fileManager = [NSFileManager defaultManager];
+        BOOL needSingleTaskBall =
+            [LCNPEnv multitaskSettingUserSetForKey:
+                @"LCLaunchInMultitaskMode"] &&
+            ![[NSUserDefaults standardUserDefaults]
+                boolForKey:@"LCLaunchInMultitaskMode"];
+        if (!needSingleTaskBall) {
+            for (NSURL *root in directories) {
+                NSURL *global = [root URLByAppendingPathComponent:@"global"
+                                                      isDirectory:YES];
+                for (NSURL *entry in [fileManager
+                         contentsOfDirectoryAtURL:global
+                       includingPropertiesForKeys:nil
+                                          options:0 error:NULL]) {
+                    if (LCNPIsSelfModuleName(entry.lastPathComponent)) {
+                        [fileManager removeItemAtURL:entry error:NULL];
+                    }
+                }
+            }
+            [LCNPLog breadcrumb:@"多任务开启，global 本插件副本已清"];
+            return;
+        }
         NSURL *hostCopy = nil;
         NSDate *hostCopyDate = nil;
         for (NSURL *root in directories) {
@@ -12843,7 +12880,15 @@ static NSString *LCNPModuleIdentityKey(NSString *name) {
         [LCNPLog breadcrumb:[NSString stringWithFormat:
             @"单任务悬浮球 global 同步 %@",
             copied ? @"已更新副本" : @"副本已是当前版"]];
+        } @finally {
+            @synchronized ([LCNPModulesViewController class]) {
+                globalSyncInFlight = NO;
+            }
+        }
     } @catch (NSException *exception) {
+        @synchronized ([LCNPModulesViewController class]) {
+            globalSyncInFlight = NO;
+        }
     }
 }
 
