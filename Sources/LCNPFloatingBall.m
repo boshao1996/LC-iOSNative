@@ -828,6 +828,12 @@ static void LCNPInstallScreenTouchHook(BOOL observeGuestTouch) {
             selector:@selector(refreshPetAppearance)
                 name:LCNPPetSelectionDidChangeNotification
               object:nil];
+        // 客体进程收不到宿主的选择变更通知：回前台重读共享
+        // defaults 与应用组形象，切换宠物后进应用即同步。
+        [[NSNotificationCenter defaultCenter] addObserver:self
+            selector:@selector(refreshPetAppearance)
+                name:UIApplicationDidBecomeActiveNotification
+              object:nil];
     }
 
     __weak typeof(self) weakSelf = self;

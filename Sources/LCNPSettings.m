@@ -12751,146 +12751,54 @@ static NSString *LCNPModuleIdentityKey(NSString *name) {
 /// 应用组旧版一并换掉。返回同步失败的模块名，调用方上报。
 /// 只在 LCNPModuleSyncQueue 上跑（哈希/复制耗时），不要主线程直调，
 /// 入口走 syncModuleMirrorsAsyncWithCompletion:。
-/// 单任务（经典）客体是独立进程，只加载 Tweaks/global 与应用
-/// 文件夹插件，UIAddOns 宿主插件不进客体进程，球无从建。
-/// 宿主把自己同步一份到双目录 global，客体入口走经典分支
-/// 建球；多任务客体只旁听触摸，宿主桌面不重复加载。
-/// 以宿主副本哈希记账：LC 给 global 副本重签后内容变化也
-/// 不反复回拷，宿主换新版才重新同步。global 里本插件别名
-/// 只留 LC-iOSNative.dylib 一份，其他 global 插件不动。
+/// 紧急回退（#245 应用打不开）：不再往 global 同步本插件。
+/// #242 同步进 global 致宿主双份卡死，#245 门控后客体加载
+/// global 副本橙屏一闪退出、应用进不去（面包屑无客体入口
+/// 记录，客体在插件入口前就没了）。应用能打开第一优先，
+/// 单任务暂时没球；恢复 #241 行为：清掉 global/global.disabled
+/// 本插件副本，其他 global 插件不动。根/UIAddOns 没有本插件
+/// 时不删 global 那份，免把唯一一份清掉插件消失。
 - (void)syncSelfPluginToGlobalFolders:(NSArray<NSURL *> *)directories {
-    static BOOL globalSyncInFlight = NO;
     @try {
         if (directories.count == 0) return;
-        // 保守门控（#242 卡死修复）：只有用户明确关了多任务
-        // 启动（单任务需求确立）才往 global 放副本；多任务开
-        // 着时清掉 global 本插件副本，恢复 #241 行为，宿主与
-        // 多任务客体不重复加载本插件。防重入：同步中再进来
-        // 直接返回，宁可球晚出现不可卡死。
-        @synchronized ([LCNPModulesViewController class]) {
-            if (globalSyncInFlight) return;
-            globalSyncInFlight = YES;
-        }
-        @try {
         NSFileManager *fileManager = [NSFileManager defaultManager];
-        BOOL needSingleTaskBall =
-            [LCNPEnv multitaskSettingUserSetForKey:
-                @"LCLaunchInMultitaskMode"] &&
-            ![[NSUserDefaults standardUserDefaults]
-                boolForKey:@"LCLaunchInMultitaskMode"];
-        if (!needSingleTaskBall) {
-            for (NSURL *root in directories) {
-                NSURL *global = [root URLByAppendingPathComponent:@"global"
-                                                      isDirectory:YES];
-                for (NSURL *entry in [fileManager
-                         contentsOfDirectoryAtURL:global
-                       includingPropertiesForKeys:nil
-                                          options:0 error:NULL]) {
-                    if (LCNPIsSelfModuleName(entry.lastPathComponent)) {
-                        [fileManager removeItemAtURL:entry error:NULL];
-                    }
-                }
-            }
-            [LCNPLog breadcrumb:@"多任务开启，global 本插件副本已清"];
-            return;
-        }
-        NSURL *hostCopy = nil;
-        NSDate *hostCopyDate = nil;
+        BOOL hasHostCopy = NO;
         for (NSURL *root in directories) {
-            for (NSString *sub in @[@"UIAddOns", @""]) {
+            for (NSString *sub in @[@"", @"UIAddOns"]) {
                 NSURL *directory = sub.length > 0
                     ? [root URLByAppendingPathComponent:sub isDirectory:YES]
                     : root;
                 for (NSURL *entry in [fileManager
                          contentsOfDirectoryAtURL:directory
-                       includingPropertiesForKeys:
-                           @[NSURLContentModificationDateKey]
+                       includingPropertiesForKeys:nil
                                           options:0 error:NULL]) {
-                    NSString *name = entry.lastPathComponent;
-                    if (!LCNPIsSelfModuleName(name) ||
-                        [name hasSuffix:@".disabled"]) {
-                        continue;
-                    }
-                    NSDate *date = nil;
-                    [entry getResourceValue:&date
-                                     forKey:NSURLContentModificationDateKey
-                                      error:NULL];
-                    BOOL prefer = hostCopy == nil ||
-                        [sub isEqualToString:@"UIAddOns"];
-                    if (prefer &&
-                        (hostCopyDate == nil || date == nil ||
-                         [date compare:hostCopyDate] != NSOrderedAscending ||
-                         [sub isEqualToString:@"UIAddOns"])) {
-                        hostCopy = entry;
-                        hostCopyDate = date;
+                    if (LCNPIsSelfModuleName(entry.lastPathComponent)) {
+                        hasHostCopy = YES;
                     }
                 }
             }
         }
-        if (hostCopy == nil) return;
-        // 记账按插件版本号，不比文件哈希：LC 每启动给副本重签，
-        // 签名后哈希/修改时间都变，比哈希会每启动判定需更新、
-        // 反复拷贝触发重载循环（#242 实锤）。同版本 global 副本
-        // 存在就不重拷；升版才重新同步。
-        NSString *hashKey = [LCNPDefaultsPrefix
-            stringByAppendingString:@"globalSync.version"];
-        NSUserDefaults *defaults = [LCNPEnv pluginDefaults];
-        BOOL recorded = [[defaults stringForKey:hashKey]
-            isEqualToString:LCNPVersion];
-        BOOL copied = NO;
+        if (!hasHostCopy) return;
+        BOOL removed = NO;
         for (NSURL *root in directories) {
-            NSURL *global = [root URLByAppendingPathComponent:@"global"
-                                                  isDirectory:YES];
-            [fileManager createDirectoryAtURL:global
-                  withIntermediateDirectories:YES
-                                   attributes:nil error:NULL];
-            NSURL *target = [global URLByAppendingPathComponent:
-                @"LC-iOSNative.dylib"];
-            for (NSURL *entry in [fileManager
-                     contentsOfDirectoryAtURL:global
-                   includingPropertiesForKeys:nil
-                                      options:0 error:NULL]) {
-                if (LCNPIsSelfModuleName(entry.lastPathComponent) &&
-                    ![entry.lastPathComponent
-                        isEqualToString:@"LC-iOSNative.dylib"]) {
-                    [fileManager removeItemAtURL:entry error:NULL];
+            for (NSString *sub in @[@"global", @"global.disabled"]) {
+                NSURL *global = [root URLByAppendingPathComponent:sub
+                                                      isDirectory:YES];
+                for (NSURL *entry in [fileManager
+                         contentsOfDirectoryAtURL:global
+                       includingPropertiesForKeys:nil
+                                          options:0 error:NULL]) {
+                    if (LCNPIsSelfModuleName(entry.lastPathComponent) &&
+                        [fileManager removeItemAtURL:entry error:NULL]) {
+                        removed = YES;
+                    }
                 }
             }
-            if (recorded &&
-                [fileManager fileExistsAtPath:target.path]) {
-                continue;
-            }
-            NSURL *temporary = [global URLByAppendingPathComponent:
-                @"LC-iOSNative.dylib.syncing"];
-            [fileManager removeItemAtURL:temporary error:NULL];
-            if (![fileManager copyItemAtURL:hostCopy
-                                      toURL:temporary error:NULL]) {
-                continue;
-            }
-            [fileManager removeItemAtURL:target error:NULL];
-            if ([fileManager moveItemAtURL:temporary
-                                     toURL:target error:NULL]) {
-                copied = YES;
-            } else {
-                [fileManager removeItemAtURL:temporary error:NULL];
-            }
         }
-        if (copied || recorded) {
-            [defaults setObject:LCNPVersion forKey:hashKey];
-            [defaults synchronize];
-        }
-        [LCNPLog breadcrumb:[NSString stringWithFormat:
-            @"单任务悬浮球 global 同步 %@",
-            copied ? @"已更新副本" : @"副本已是当前版"]];
-        } @finally {
-            @synchronized ([LCNPModulesViewController class]) {
-                globalSyncInFlight = NO;
-            }
+        if (removed) {
+            [LCNPLog breadcrumb:@"global 本插件副本已清，保应用打开"];
         }
     } @catch (NSException *exception) {
-        @synchronized ([LCNPModulesViewController class]) {
-            globalSyncInFlight = NO;
-        }
     }
 }
 

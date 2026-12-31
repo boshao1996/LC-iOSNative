@@ -52,7 +52,11 @@ static BOOL LCNPPetValidId(NSString *petId) {
 
 #pragma mark - 存储与选择
 
-static NSString *LCNPPetRootDirectory(void) {
+/// 宠物文件必须存应用组容器：客体进程（单任务 global 副本、
+/// 多任务客体容器重定向）里 Documents 是客体自己的，读不到
+/// 宿主 Documents 里的形象，进应用就回落圆球、回桌面才恢复
+/// （真机实证）。应用组宿主/客体共享；取不到才退 Documents。
+static NSString *LCNPPetDocumentsRootDirectory(void) {
     NSString *documents = [NSSearchPathForDirectoriesInDomains(
         NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
     if (documents.length == 0) return nil;
@@ -60,10 +64,82 @@ static NSString *LCNPPetRootDirectory(void) {
         stringByAppendingPathComponent:@"pets"];
 }
 
+static NSString *LCNPPetRootDirectory(void) {
+    static NSString *cachedRoot = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        NSString *root = nil;
+        @try {
+            Class utils = NSClassFromString(@"LCSharedUtils");
+            SEL selector = NSSelectorFromString(@"appGroupID");
+            NSString *groupID = nil;
+            if (utils != nil && [utils respondsToSelector:selector]) {
+                groupID = [utils performSelector:selector];
+            }
+            if ([groupID isKindOfClass:[NSString class]] &&
+                groupID.length > 0) {
+                NSURL *base = [[NSFileManager defaultManager]
+                    containerURLForSecurityApplicationGroupIdentifier:
+                        groupID];
+                if (base.path.length > 0) {
+                    root = [[base.path
+                        stringByAppendingPathComponent:@"LC-iOSNative"]
+                        stringByAppendingPathComponent:@"pets"];
+                }
+            }
+        } @catch (NSException *exception) {
+            root = nil;
+        }
+        if (root.length == 0) root = LCNPPetDocumentsRootDirectory();
+        cachedRoot = [root copy];
+        // 旧版形象在宿主 Documents：宿主上下文首次解析时整目录
+        // 迁到应用组（客体 Documents 为空、迁不到也不报错，
+        // 宿主下次启动补迁）。只迁缺失项，不覆盖新数据。
+        NSString *legacy = LCNPPetDocumentsRootDirectory();
+        if (cachedRoot.length > 0 && legacy.length > 0 &&
+            ![cachedRoot isEqualToString:legacy]) {
+            NSFileManager *fm = [NSFileManager defaultManager];
+            NSArray<NSString *> *items =
+                [fm contentsOfDirectoryAtPath:legacy error:NULL];
+            if (items.count > 0) {
+                [fm createDirectoryAtPath:cachedRoot
+                    withIntermediateDirectories:YES
+                                     attributes:nil error:NULL];
+                for (NSString *item in items) {
+                    if ([item hasPrefix:@"."]) continue;
+                    NSString *dst = [cachedRoot
+                        stringByAppendingPathComponent:item];
+                    if (![fm fileExistsAtPath:dst]) {
+                        [fm copyItemAtPath:
+                            [legacy stringByAppendingPathComponent:item]
+                                    toPath:dst error:NULL];
+                    }
+                }
+                [LCNPLog breadcrumb:
+                    @"宠物形象已迁移到应用组容器（客体可读）"];
+            }
+        }
+    });
+    return cachedRoot;
+}
+
 static NSString *LCNPPetDirectoryForKey(NSString *key) {
     NSString *root = LCNPPetRootDirectory();
     if (root.length == 0 || key.length == 0) return nil;
-    return [root stringByAppendingPathComponent:key];
+    NSString *dir = [root stringByAppendingPathComponent:key];
+    // 应用组还没有（迁移未发生）时回落旧 Documents 位置，
+    // 宿主桌面不因迁移时机丢形象。
+    if (![[NSFileManager defaultManager] fileExistsAtPath:dir]) {
+        NSString *legacy = LCNPPetDocumentsRootDirectory();
+        NSString *legacyDir = legacy.length > 0
+            ? [legacy stringByAppendingPathComponent:key] : nil;
+        if (legacyDir.length > 0 &&
+            [[NSFileManager defaultManager]
+                fileExistsAtPath:legacyDir]) {
+            return legacyDir;
+        }
+    }
+    return dir;
 }
 
 static NSString *LCNPPetSelectedKey(void) {
@@ -182,6 +258,19 @@ static BOOL LCNPPetIsCancelled(NSError *error) {
 - (void)start;
 - (void)cancel;
 @end
+
+/// 宠物加载结果面包屑：同结果只记一次，切换/回落原因变化才记。
+static void LCNPPetLogLoadResult(NSString *key, NSString *result) {
+    static NSString *lastSignature = nil;
+    NSString *signature = [NSString stringWithFormat:@"%@|%@",
+        key ?: @"(none)", result ?: @""];
+    @synchronized ([LCNPPet class]) {
+        if ([lastSignature isEqualToString:signature]) return;
+        lastSignature = [signature copy];
+    }
+    [LCNPLog breadcrumb:[NSString stringWithFormat:
+        @"宠物加载 选中=%@ %@", key ?: @"(未选)", result]];
+}
 
 @implementation LCNPPetFetchOperation
 
@@ -615,7 +704,10 @@ static BOOL LCNPPetDecodeAsset(NSString *path, NSString *source,
     static NSArray<UIImage *> *cachedFrames = nil;
     static NSArray<NSNumber *> *cachedDelays = nil;
     NSString *key = LCNPPetSelectedKey();
-    if (key.length == 0) return NO;
+    if (key.length == 0) {
+        LCNPPetLogLoadResult(nil, @"未选宠物，圆球");
+        return NO;
+    }
     @synchronized (self) {
         if ([cachedKey isEqualToString:key] && cachedFrames.count > 0) {
             if (frames) *frames = cachedFrames;
@@ -627,7 +719,10 @@ static BOOL LCNPPetDecodeAsset(NSString *path, NSString *source,
     NSString *asset = meta[@"asset"];
     NSString *source = meta[@"source"];
     if (![asset isKindOfClass:[NSString class]] ||
-        ![source isKindOfClass:[NSString class]]) return NO;
+        ![source isKindOfClass:[NSString class]]) {
+        LCNPPetLogLoadResult(key, @"形象文件缺失或损坏，回落圆球");
+        return NO;
+    }
     NSString *dir = LCNPPetDirectoryForKey(key);
     NSString *path = [dir stringByAppendingPathComponent:
         asset.lastPathComponent];
@@ -649,11 +744,15 @@ static BOOL LCNPPetDecodeAsset(NSString *path, NSString *source,
             [frames addObject:image];
             [delays addObject:@(delay)];
         }
-        if (frames.count == 0) return NO;
+        if (frames.count == 0) {
+            LCNPPetLogLoadResult(key, @"帧序列为空，回落圆球");
+            return NO;
+        }
         decodedFrames = frames;
         decodedDelays = delays;
     } else if (!LCNPPetDecodeAsset(path, source, &decodedFrames,
                                    &decodedDelays)) {
+        LCNPPetLogLoadResult(key, @"形象解码失败，回落圆球");
         return NO;
     }
     @synchronized (self) {
@@ -663,6 +762,7 @@ static BOOL LCNPPetDecodeAsset(NSString *path, NSString *source,
     }
     if (frames) *frames = decodedFrames;
     if (delays) *delays = decodedDelays;
+    LCNPPetLogLoadResult(key, @"宠物形象加载成功");
     return YES;
 }
 

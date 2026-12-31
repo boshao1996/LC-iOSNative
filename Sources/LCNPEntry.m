@@ -11,10 +11,33 @@
 
 static BOOL LCNPEntryInstalled = NO;
 static NSInteger LCNPEntryAttempts = 0;
+static BOOL LCNPEntryIdentityLogged = NO;
+
+static BOOL LCNPEntryLoadedFromGlobal(void) {
+    Dl_info info;
+    return dladdr((const void *)LCNPEntryLoadedFromGlobal, &info) &&
+        info.dli_fname != NULL &&
+        strstr(info.dli_fname, "/global/") != NULL;
+}
 
 static void LCNPEntryAttempt(void) {
     @try {
         if (LCNPEntryInstalled) {
+            return;
+        }
+        if (!LCNPEntryIdentityLogged) {
+            LCNPEntryIdentityLogged = YES;
+            [LCNPLog breadcrumb:[NSString stringWithFormat:
+                @"客体启动身份判定 global=%d live=%d host=%d classic=%d",
+                LCNPEntryLoadedFromGlobal(),
+                [LCNPEnv isLiveProcess],
+                [LCNPEnv isHostProcess],
+                [LCNPEnv isClassicGuestProcess]]];
+        }
+        // global 副本在宿主进程不运行（防双份）；判定延后到这里，
+        // 构造器时客体标记未就绪，提前判会误杀客体入口。
+        if (LCNPEntryLoadedFromGlobal() && [LCNPEnv isHostProcess]) {
+            LCNPEntryInstalled = YES;
             return;
         }
         if ([LCNPEnv isLiveProcess]) {
@@ -45,9 +68,20 @@ static void LCNPEntryAttempt(void) {
         }
         if ([LCNPEnv isClassicGuestProcess]) {
             [LCNPLog breadcrumb:@"单任务客体进程，安装悬浮球"];
-            [LCNPGuestManager startGuestVideoAutoPauseClassic:YES];
-            [LCNPGuestManager startBackgroundKeepAlive];
-            [[LCNPFloatingBallManager sharedManager] installClassicFloatingBall];
+            @try { [LCNPGuestManager startGuestVideoAutoPauseClassic:YES]; }
+            @catch (NSException *e) {
+                [LCNPLog breadcrumb:@"客体视频暂停启动失败，已跳过"];
+            }
+            @try { [LCNPGuestManager startBackgroundKeepAlive]; }
+            @catch (NSException *e) {
+                [LCNPLog breadcrumb:@"客体保活启动失败，已跳过"];
+            }
+            @try {
+                [[LCNPFloatingBallManager sharedManager]
+                    installClassicFloatingBall];
+            } @catch (NSException *e) {
+                [LCNPLog breadcrumb:@"客体悬浮球安装失败，已跳过"];
+            }
             LCNPEntryInstalled = YES;
             return;
         }
@@ -77,8 +111,8 @@ static void LCNPEntryAttempt(void) {
 __attribute__((constructor))
 static void LCNPEntryPoint(void) {
     @try {
-        // 防重复安装守卫：宿主在 UIAddOns 加载一份，单任务球
-        // 靠宿主同步到 global 的副本在客体进程加载；手动多放一份
+        // 防重复安装守卫：宿主在 UIAddOns 加载一份，不再往
+        // global 同步副本（#245 应用打不开回退）；手动多放一份
         // 时宿主两份都会被 TweakLoader 加载。类表里登记的是先
         // 加载那份，后加载这份的类与登记类不在同一镜像时直接
         // 跳过，免桌面/监控/钩子装两遍。
@@ -91,17 +125,6 @@ static void LCNPEntryPoint(void) {
             dladdr((const void *)classIMP, &classInfo) &&
             selfInfo.dli_fname != NULL && classInfo.dli_fname != NULL &&
             strcmp(selfInfo.dli_fname, classInfo.dli_fname) != 0) {
-            return;
-        }
-        // global 副本只供单任务客体建球：宿主进程里被加载到
-        // global 副本时绝不从它运行（防双份桌面/球/定时器，
-        // #242 卡死嫌疑），宿主只认 UIAddOns/根目录那份。
-        // 客体进程（经典/LiveProcess）不受此限。
-        if (dladdr((const void *)LCNPEntryPoint, &selfInfo) &&
-            selfInfo.dli_fname != NULL &&
-            strstr(selfInfo.dli_fname, "/global/") != NULL &&
-            ![LCNPEnv isClassicGuestProcess] &&
-            ![LCNPEnv isLiveProcess]) {
             return;
         }
         dispatch_async(dispatch_get_main_queue(), ^{
