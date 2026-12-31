@@ -237,6 +237,13 @@ BOOL LCNPInstanceMethodSignatureMatches(Class _Nullable cls,
 /// 声明，并用 UIWindowScene 几何请求把宿主场景转到声明方向。
 /// 当前方向已在声明内只更新限制，不重复请求旋转。
 + (void)requestInterfaceOrientationsForApp:(nullable LCNPAppModel *)app;
+/// 最大化多任务客体专用：声明方向外补横屏。竖屏声明的直播/
+/// 视频应用靠全屏播放器转横屏，宿主场景被竖屏掩码锁死时
+/// 全屏进不去（视频只在中间小窗）；补横屏后场景随设备转、
+/// 转回竖屏恢复。用户明确竖屏锁定（LCOrientationLock=2）
+/// 不补。非最大化小窗不走这里，保持窗口形态不强转。
++ (void)requestInterfaceOrientationsForApp:(nullable LCNPAppModel *)app
+                                maximized:(BOOL)maximized;
 /// 回插件桌面/设置后调用：iPhone 桌面恢复竖屏，iPad 桌面
 /// 恢复全方向自适应（不把 iPad 横屏逻辑套到 iPhone）。
 + (void)requestDesktopInterfaceOrientations;

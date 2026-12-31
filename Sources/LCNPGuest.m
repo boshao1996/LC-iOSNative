@@ -1649,6 +1649,7 @@ static void LCNPVideoSignalCallback(CFNotificationCenterRef center,
 @property (nonatomic, weak) LCNPGuestState *lastOrientationState;
 @property (nonatomic, assign) NSTimeInterval lastOrientationCheckAt;
 @property (nonatomic, assign) UIInterfaceOrientationMask lastOrientationMask;
+@property (nonatomic, assign) BOOL lastOrientationMaximized;
 - (void)dismissStateToDesktop:(LCNPGuestState *)state;
 - (void)dismissStateToDesktop:(LCNPGuestState *)state
                    completion:(nullable void (^)(void))completion;
@@ -3053,8 +3054,14 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
         ![self isStateForegroundVisible:state]) {
         return;
     }
+    id maximizedValue = LCNPValueForKeySafe(
+        state.guestViewController, @"isMaximized");
+    // 取不到按最大化算：插件本就把客体撑满屏，明确小窗才不补横屏。
+    BOOL maximized = ![maximizedValue isKindOfClass:[NSNumber class]] ||
+        [maximizedValue boolValue];
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
     if (state == self.lastOrientationState &&
+        maximized == self.lastOrientationMaximized &&
         now - self.lastOrientationCheckAt < 10.0) {
         UIWindowScene *scene = [LCNPEnv foregroundWindowScene];
         UIInterfaceOrientation current = scene.interfaceOrientation;
@@ -3085,7 +3092,9 @@ static BOOL LCNPInstallNativeHook(Class cls, SEL selector, Method hookedMethod,
     self.lastOrientationState = state;
     self.lastOrientationCheckAt = now;
     if (app == pending) self.pendingOrientationApp = nil;
-    [LCNPEnv requestInterfaceOrientationsForApp:app];
+    self.lastOrientationMaximized = maximized;
+    [LCNPEnv requestInterfaceOrientationsForApp:app
+                                    maximized:maximized];
     self.lastOrientationMask =
         [LCNPEnv currentSupportedInterfaceOrientations];
 }

@@ -2,6 +2,7 @@
 // LC原生插件（LC-iOSNative）
 
 #import "LCNPCommon.h"
+#import "LCNPLog.h"
 #import <objc/message.h>
 #import <objc/runtime.h>
 #import <QuartzCore/QuartzCore.h>
@@ -3642,10 +3643,19 @@ static id LCNPAppInfoInitSwizzled(id target, SEL selector, id bundlePath) {
     }
     @try {
         BOOL maskChanged = LCNPDesiredOrientationMask != mask;
+        UIInterfaceOrientationMask previousMask =
+            LCNPDesiredOrientationMask;
         LCNPDesiredOrientationMask = mask;
         if (maskChanged) {
             LCNPDesiredOrientationGeneration += 1;
             [self refreshPluginRootOrientationSupport];
+            UIWindowScene *logScene = [self foregroundWindowScene];
+            [LCNPLog breadcrumb:[NSString stringWithFormat:
+                @"方向掩码 %lu→%lu 当前方向 %ld 设备方向 %ld",
+                (unsigned long)previousMask,
+                (unsigned long)mask,
+                (long)logScene.interfaceOrientation,
+                (long)UIDevice.currentDevice.orientation]];
         }
         if (!requestGeometry) return;
         UIWindowScene *scene = [self foregroundWindowScene];
@@ -3688,12 +3698,34 @@ static id LCNPAppInfoInitSwizzled(id target, SEL selector, id bundlePath) {
 }
 
 + (void)requestInterfaceOrientationsForApp:(LCNPAppModel *)app {
+    [self requestInterfaceOrientationsForApp:app maximized:NO];
+}
+
++ (void)requestInterfaceOrientationsForApp:(LCNPAppModel *)app
+                                maximized:(BOOL)maximized {
     UIInterfaceOrientationMask mask =
         [self interfaceOrientationMaskForApp:app];
     if (mask == 0) {
         // 声明读不到不硬猜：放开旧客体限制，避免串到下一个应用。
         [self releaseInterfaceOrientationRestriction];
         return;
+    }
+    if (maximized &&
+        UIDevice.currentDevice.userInterfaceIdiom ==
+            UIUserInterfaceIdiomPhone &&
+        (mask & UIInterfaceOrientationMaskLandscape) == 0) {
+        // 竖屏声明应用的视频全屏靠播放器转横屏：最大化窗口
+        // 补横屏让宿主场景随设备转，转回竖屏自动恢复；
+        // 用户明确竖屏锁定则不补，尊重锁定。
+        NSInteger lock = [[self appInfoDictionaryForApp:app]
+            [@"LCOrientationLock"] integerValue];
+        if (lock != 2) {
+            mask |= UIInterfaceOrientationMaskLandscape;
+            [LCNPLog breadcrumb:[NSString stringWithFormat:
+                @"最大化客体方向补横屏 %@ 掩码 %lu",
+                app.displayName ?: app.folderName ?: @"?",
+                (unsigned long)mask]];
+        }
     }
     [self applyDesiredOrientationMask:mask requestGeometry:YES];
 }
